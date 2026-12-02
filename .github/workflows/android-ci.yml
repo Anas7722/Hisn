@@ -26,16 +26,16 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Standard and Fortress Debug + Release APKs (verifies R8)
+      - name: Build Standard and Fortress Debug & Release APKs
         run: ./gradlew assembleStandardDebug assembleFortressDebug assembleStandardRelease assembleFortressRelease --no-daemon
 
-      - name: Verify android:testOnly="false" in merged Fortress Release manifest
+      - name: Verify android:testOnly="false" in Fortress Release merged manifest
         run: |
           MANIFEST="app/build/intermediates/merged_manifest/fortressRelease/processFortressReleaseMainManifest/AndroidManifest.xml"
           test -f "$MANIFEST"
           grep -q 'android:testOnly="false"' "$MANIFEST"
 
-      - name: Run Unit and Robolectric Tests across all modules
+      - name: Run Unit & Robolectric Tests across all modules
         run: ./gradlew test --no-daemon
 
       - name: Run Android Lint (minSdk 26 / targetSdk 35)
