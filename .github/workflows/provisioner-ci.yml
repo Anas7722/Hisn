@@ -1,0 +1,33 @@
+name: Provisioner CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  rust-test-build:
+    name: Rust Provisioner (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run unit tests
+        run: cargo test --manifest-path tools/hisn-provisioner/Cargo.toml
+
+      - name: Run Clippy lints
+        run: cargo clippy --manifest-path tools/hisn-provisioner/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --manifest-path tools/hisn-provisioner/Cargo.toml
