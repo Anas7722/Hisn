@@ -12,7 +12,9 @@
     <string name="privacy_zero_cloud_label">محلي 100% على جهازك — بلا سحابة وبلا تتبع</string>
     <string name="card_purity_title">نسبة النقاء (آخر 30 يوماً)</string>
     <string name="purity_score_format">%1$d%%</string>
-    <string name="card_spike_title">فحص المرحلة 0 — الوضع الحصين</string>
+
+    <!-- Fortress & Tamper -->
+    <string name="card_spike_title">الوضع الحصين وكاشف التلاعب</string>
     <string name="spike_owner_active">صلاحية مالك الجهاز (Device Owner): مفعّلة</string>
     <string name="spike_owner_inactive">صلاحية مالك الجهاز: غير مفعّلة (شغّل أداة hisn-provisioner)</string>
     <string name="spike_standard_notice">سياسات مالك الجهاز معزولة حصرياً في نسخة الوضع الحصين (Fortress).</string>
@@ -20,10 +22,66 @@
     <string name="spike_safe_boot_unlocked">إغلاق الوضع الآمن (DISALLOW_SAFE_BOOT): غير مطبّق بعد</string>
     <string name="spike_profile_locked">إغلاق المساحة الخاصة والملفات الإضافية: مفعّل</string>
     <string name="spike_profile_unlocked">إغلاق المساحة الخاصة والملفات الإضافية: غير مطبّق بعد</string>
-    <string name="spike_apply_button">تطبيق سياسات إغلاق الوضع الآمن والمساحة الخاصة</string>
+    <string name="fortress_uninstall_locked">منع الحذف الإجباري: مفعّل</string>
+    <string name="fortress_uninstall_unlocked">منع الحذف الإجباري: غير مطبّق</string>
+    <string name="fortress_datetime_locked">منع التلاعب بساعة النظام: مفعّل</string>
+    <string name="fortress_datetime_unlocked">منع التلاعب بساعة النظام: غير مطبّق</string>
+    <string name="tamper_clean_status">كاشف التلاعب: سليم — لم يُرصد أي تجاوز</string>
+    <string name="tamper_alert_format">كاشف التلاعب: تنبيه (%1$d أحداث مرصودة)</string>
+    <string name="spike_apply_button">تفعيل سياسات الحصن الكاملة</string>
     <string name="spike_refresh_button">تحديث الحالة</string>
-    <string name="spike_applied_feedback">تم تطبيق السياسات بنجاح.</string>
+    <string name="spike_applied_feedback">تم تطبيق سياسات الحصن بنجاح.</string>
     <string name="spike_partial_feedback">تم تطبيق %1$d سياسات، وتعذّر تطبيق %2$d على هذا النظام.</string>
     <string name="spike_failed_feedback">تعذّر تطبيق السياسات. تحقق من صلاحيات سياسة الجهاز.</string>
     <string name="spike_not_owner_feedback">يلزم تفعيل مالك الجهاز أولاً عبر أداة hisn-provisioner.</string>
+
+    <!-- Local VPN Network Shield -->
+    <string name="card_vpn_title">الدرع الشبكي المحلي (DNS / SNI / SafeSearch)</string>
+    <string name="vpn_status_active">الحالة: مفعّل (حجب المحتوى المحرم وDoH بلا فك تشفير HTTPS)</string>
+    <string name="vpn_status_inactive">الحالة: متوقف</string>
+    <string name="vpn_stats_format">محجوب: %1$d | DoH محجوب: %2$d | بحث آمن: %3$d</string>
+    <string name="vpn_start_button">تشغيل الدرع الشبكي</string>
+    <string name="vpn_stop_button">إيقاف الدرع</string>
+
+    <!-- Universal Grayscale Shield -->
+    <string name="card_grayscale_title">الدرع البصري — الوضع الرمادي الشامل</string>
+    <string name="grayscale_subtitle">يعمل بدون إنترنت على أي تطبيق (يوتيوب، تيك توك، المعرض، مشغلات الفيديو)</string>
+    <string name="grayscale_status_system">مفعّل على مستوى النظام بالكامل (استهلاك بطارية شبه صفري)</string>
+    <string name="grayscale_status_fallback">مفعّل بوضع التوافق القياسي (ColorMatrix)</string>
+    <string name="grayscale_status_off">متوقف</string>
+    <string name="grayscale_enable_button">تفعيل الوضع الرمادي</string>
+    <string name="grayscale_disable_button">إيقاف الوضع الرمادي</string>
+
+    <!-- Cooldown Lock -->
+    <string name="card_cooldown_title">مؤقت التبريد المحصّن (24–72 ساعة)</string>
+    <string name="cooldown_idle_status">لا يوجد طلب إضعاف حماية قيد الانتظار.</string>
+    <string name="cooldown_locked_format">قفل التبريد نشط — المتبقي: %1$d ساعة و%2$d دقيقة (ساعة تصاعدية محصنة)</string>
+    <string name="cooldown_tamper_warning">تنبيه: رُصد تلاعب بالساعة أو الإقلاع — القفل مستمر.</string>
+    <string name="cooldown_ready_status">انتهت فترة التبريد — يمكنك تنفيذ الطلب الآن.</string>
+    <string name="cooldown_start_24h_button">طلب تعديل (تبريد 24 ساعة)</string>
+    <string name="cooldown_cancel_button">إلغاء الطلب والبقاء محمياً</string>
+
+    <!-- Scheduled Lockdown -->
+    <string name="card_lockdown_title">قفل النوافذ المظلمة (23:30 – 05:30)</string>
+    <string name="lockdown_active_now">النافذة المظلمة نشطة الآن — التطبيقات الترفيهية محجوبة مع إبقاء المكالمات والمصحف.</string>
+    <string name="lockdown_scheduled_standby">مجدوَل تلقائياً لليل (23:30 – 05:30) مع استثناء التطبيقات الضرورية.</string>
+    <string name="lockdown_disabled">غير مفعّل</string>
+    <string name="lockdown_toggle_enable">تفعيل قفل الخلوة الليلية</string>
+    <string name="lockdown_toggle_disable">إيقاف الجدولة</string>
+
+    <!-- 90-Second Emergency Rescue -->
+    <string name="rescue_banner_title">زر الطوارئ — بروتوكول الإنقاذ الفوري (90 ثانية)</string>
+    <string name="rescue_banner_subtitle">عند اشتداد الرغبة، اضغط هنا لكسر موجة الدوبامين بهدوء وثبات.</string>
+    <string name="rescue_open_button">ابدأ الإنقاذ الآن (90 ثانية)</string>
+    <string name="rescue_screen_title">أنت بأمان — لنكسر الموجة معاً</string>
+    <string name="rescue_remaining_format">المتبقي: %1$d ثانية</string>
+    <string name="rescue_mode_breathing">تنفس إرشادي 4-7-8</string>
+    <string name="rescue_mode_steps">حركة بدنية (40 خطوة)</string>
+    <string name="rescue_phase_inhale">شهيق هادئ من الأنف (%1$d ث)</string>
+    <string name="rescue_phase_hold">احبس النفس بلطف (%1$d ث)</string>
+    <string name="rescue_phase_exhale">زفير بطيء ومريح (%1$d ث)</string>
+    <string name="rescue_steps_progress_format">الخطوات المنجزة: %1$d / %2$d</string>
+    <string name="rescue_add_step_button">سجّل خطوة (+1)</string>
+    <string name="rescue_completed_message">أحسنت! تجاوزت موجة الدوبامين بنجاح وثبات.</string>
+    <string name="rescue_close_button">العودة إلى حِصن</string>
 </resources>
