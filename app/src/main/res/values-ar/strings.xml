@@ -23,5 +23,7 @@
     <string name="spike_apply_button">تطبيق سياسات إغلاق الوضع الآمن والمساحة الخاصة</string>
     <string name="spike_refresh_button">تحديث الحالة</string>
     <string name="spike_applied_feedback">تم تطبيق السياسات بنجاح.</string>
+    <string name="spike_partial_feedback">تم تطبيق %1$d سياسات، وتعذّر تطبيق %2$d على هذا النظام.</string>
+    <string name="spike_failed_feedback">تعذّر تطبيق السياسات. تحقق من صلاحيات سياسة الجهاز.</string>
     <string name="spike_not_owner_feedback">يلزم تفعيل مالك الجهاز أولاً عبر أداة hisn-provisioner.</string>
 </resources>

@@ -23,5 +23,7 @@
     <string name="spike_apply_button">Apply Fortress Spike Policies</string>
     <string name="spike_refresh_button">Refresh Status</string>
     <string name="spike_applied_feedback">Policies applied successfully.</string>
+    <string name="spike_partial_feedback">Applied %1$d policies, but %2$d failed on this device ROM.</string>
+    <string name="spike_failed_feedback">Failed to apply policies. Check device policy permissions.</string>
     <string name="spike_not_owner_feedback">Activate Device Owner via hisn-provisioner first.</string>
 </resources>
