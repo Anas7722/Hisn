@@ -6,4 +6,4 @@
 
 ### المرحلة 0 — التأسيس وإثبات المفهوم الهندسي (Foundation & Spikes)
 - تنظيم وثائق المشروع المرجعية (`AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/PARITY.md`, `docs/OVERVIEW.md`, `docs/adr/ADR.md`).
-- إضافة `.gitignore` وسكربت التحقق من سلامة الوثائق ومسار CI متعدد الأنظمة (`Ubuntu`, `Windows`, `macOS`).
+- إضافة `.gitignore` وسكربت التحقق من سلامة الوثائق ومسار CI على `Ubuntu` و`Windows`.
