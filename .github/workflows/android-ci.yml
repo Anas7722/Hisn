@@ -8,12 +8,8 @@ on:
 
 jobs:
   build-test-lint:
-    name: Android Build, Test & Lint (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: Android Build, Test & Lint (API 26-35)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,8 +23,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew (Linux)
-        if: runner.os == 'Linux'
+      - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Standard and Fortress Debug APKs

@@ -12,4 +12,16 @@
     <string name="privacy_zero_cloud_label">محلي 100% على جهازك — بلا سحابة وبلا تتبع</string>
     <string name="card_purity_title">نسبة النقاء (آخر 30 يوماً)</string>
     <string name="purity_score_format">%1$d%%</string>
+    <string name="card_spike_title">فحص المرحلة 0 — الوضع الحصين</string>
+    <string name="spike_owner_active">صلاحية مالك الجهاز (Device Owner): مفعّلة</string>
+    <string name="spike_owner_inactive">صلاحية مالك الجهاز: غير مفعّلة (شغّل أداة hisn-provisioner)</string>
+    <string name="spike_standard_notice">سياسات مالك الجهاز معزولة حصرياً في نسخة الوضع الحصين (Fortress).</string>
+    <string name="spike_safe_boot_locked">إغلاق الوضع الآمن (DISALLOW_SAFE_BOOT): مفعّل</string>
+    <string name="spike_safe_boot_unlocked">إغلاق الوضع الآمن (DISALLOW_SAFE_BOOT): غير مطبّق بعد</string>
+    <string name="spike_profile_locked">إغلاق المساحة الخاصة والملفات الإضافية: مفعّل</string>
+    <string name="spike_profile_unlocked">إغلاق المساحة الخاصة والملفات الإضافية: غير مطبّق بعد</string>
+    <string name="spike_apply_button">تطبيق سياسات إغلاق الوضع الآمن والمساحة الخاصة</string>
+    <string name="spike_refresh_button">تحديث الحالة</string>
+    <string name="spike_applied_feedback">تم تطبيق السياسات بنجاح.</string>
+    <string name="spike_not_owner_feedback">يلزم تفعيل مالك الجهاز أولاً عبر أداة hisn-provisioner.</string>
 </resources>

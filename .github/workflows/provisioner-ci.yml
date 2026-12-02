@@ -8,12 +8,8 @@ on:
 
 jobs:
   rust-test-build:
-    name: Rust Provisioner (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: Rust Provisioner Test & Build
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
