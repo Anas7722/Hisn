@@ -12,4 +12,16 @@
     <string name="privacy_zero_cloud_label">100% On-Device — Zero Cloud Data Exfiltration</string>
     <string name="card_purity_title">Rolling Purity Score (30 Days)</string>
     <string name="purity_score_format">%1$d%%</string>
+    <string name="card_spike_title">Phase 0 Fortress Spike</string>
+    <string name="spike_owner_active">Device Owner: Active</string>
+    <string name="spike_owner_inactive">Device Owner: Not Active (run hisn-provisioner)</string>
+    <string name="spike_standard_notice">Device Owner policies are isolated to the Fortress flavor.</string>
+    <string name="spike_safe_boot_locked">Safe Boot Lock (DISALLOW_SAFE_BOOT): Active</string>
+    <string name="spike_safe_boot_unlocked">Safe Boot Lock (DISALLOW_SAFE_BOOT): Not Applied</string>
+    <string name="spike_profile_locked">Private Space / Profile Lock: Active</string>
+    <string name="spike_profile_unlocked">Private Space / Profile Lock: Not Applied</string>
+    <string name="spike_apply_button">Apply Fortress Spike Policies</string>
+    <string name="spike_refresh_button">Refresh Status</string>
+    <string name="spike_applied_feedback">Policies applied successfully.</string>
+    <string name="spike_not_owner_feedback">Activate Device Owner via hisn-provisioner first.</string>
 </resources>
