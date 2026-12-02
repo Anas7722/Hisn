@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
+import android.provider.Settings
 import org.hisn.core.engine.AndroidMonotonicClockProvider
 import org.hisn.core.engine.fortress.HisnDeviceAdminReceiver
 import org.junit.Assert.assertEquals
@@ -25,14 +26,16 @@ class DeviceOwnerPolicyControllerTest {
         val context = RuntimeEnvironment.getApplication()
         val controller = FortressPolicyControllerProvider.create()
 
-        val result = controller.applyPhase0SpikePolicies(context)
-        assertEquals(PolicyApplyResult.NotDeviceOwner, result)
+        assertEquals(PolicyApplyResult.NotDeviceOwner, controller.applyPhase0SpikePolicies(context))
+        assertEquals(PolicyApplyResult.NotDeviceOwner, controller.applyPhase1FortressPolicies(context))
+        assertEquals(PolicyApplyResult.NotDeviceOwner, controller.setSystemGrayscale(context, true))
 
         val status = controller.inspectStatus(context)
         assertTrue(status.isFortressFlavor)
         assertFalse(status.isDeviceOwnerActive)
         assertFalse(status.isSafeBootDisallowed)
         assertFalse(status.isProfileIsolationEnforced)
+        assertFalse(status.isFullPhase1Hardened)
     }
 
     @Test
@@ -68,30 +71,83 @@ class DeviceOwnerPolicyControllerTest {
 
     @Test
     @Config(sdk = [35])
-    fun `applies all 4 restrictions on API 35 including managed profile and private profile`() {
+    fun `applies all Phase 1 Fortress restrictions and uninstall block on API 35`() {
         val context = RuntimeEnvironment.getApplication()
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = HisnDeviceAdminReceiver.componentName(context)
         shadowOf(dpm).setDeviceOwner(admin)
 
         val controller = FortressPolicyControllerProvider.create()
-        val result = controller.applyPhase0SpikePolicies(context)
+        val result = controller.applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = false,
+        )
 
         assertTrue(result is PolicyApplyResult.Applied)
         val applied = (result as PolicyApplyResult.Applied).appliedRestrictions
-        assertEquals(
-            FortressRestrictionPlanner.phase0RestrictionsForApi(35),
-            applied,
+        assertTrue(applied.containsAll(FortressRestrictionPlanner.phase1FortressRestrictionsForApi(35)))
+        assertTrue(FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED in applied)
+        assertTrue(dpm.isUninstallBlocked(admin, context.packageName))
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O])
+    fun `API 26 applies Phase 1 Fortress policies without API 35 private profile`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = HisnDeviceAdminReceiver.componentName(context)
+        shadowOf(dpm).setDeviceOwner(admin)
+
+        val controller = FortressPolicyControllerProvider.create()
+        val result = controller.applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = false,
         )
+
+        assertTrue(result is PolicyApplyResult.Applied)
+        val applied = (result as PolicyApplyResult.Applied).appliedRestrictions
+        assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_SAFE_BOOT in applied)
+        assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_CONFIG_DATE_TIME in applied)
+        assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_CONFIG_VPN in applied)
+        assertTrue(FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED in applied)
+        assertFalse(FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE in applied)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `setSystemGrayscale toggles Daltonizer monochromacy when Device Owner`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = HisnDeviceAdminReceiver.componentName(context)
+        shadowOf(dpm).setDeviceOwner(admin)
+
+        val controller = FortressPolicyControllerProvider.create()
+        val enableResult = controller.setSystemGrayscale(context, true)
+        assertTrue(enableResult is PolicyApplyResult.Applied)
+        assertEquals(
+            1,
+            Settings.Secure.getInt(context.contentResolver, "accessibility_display_daltonizer_enabled", 0),
+        )
+        assertEquals(
+            0,
+            Settings.Secure.getInt(context.contentResolver, "accessibility_display_daltonizer", -1),
+        )
+        assertTrue(controller.inspectStatus(context).isSystemGrayscaleEnabled)
+
+        val disableResult = controller.setSystemGrayscale(context, false)
+        assertTrue(disableResult is PolicyApplyResult.Applied)
+        assertFalse(controller.inspectStatus(context).isSystemGrayscaleEnabled)
     }
 
     @Test
     @Config(sdk = [Build.VERSION_CODES.Q])
     fun `AndroidMonotonicClockProvider reads monotonic elapsed time and boot count`() {
         val context = RuntimeEnvironment.getApplication()
-        android.provider.Settings.Global.putInt(
+        Settings.Global.putInt(
             context.contentResolver,
-            android.provider.Settings.Global.BOOT_COUNT,
+            Settings.Global.BOOT_COUNT,
             7,
         )
         val snapshot = AndroidMonotonicClockProvider(context).currentSnapshot()

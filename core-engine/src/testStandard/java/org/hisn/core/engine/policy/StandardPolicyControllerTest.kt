@@ -22,10 +22,19 @@ class StandardPolicyControllerTest {
             PolicyApplyResult.NotSupportedInStandardFlavor,
             controller.applyPhase0SpikePolicies(context),
         )
+        assertEquals(
+            PolicyApplyResult.NotSupportedInStandardFlavor,
+            controller.applyPhase1FortressPolicies(context),
+        )
+        assertEquals(
+            PolicyApplyResult.NotSupportedInStandardFlavor,
+            controller.setSystemGrayscale(context, true),
+        )
         val status = controller.inspectStatus(context)
         assertFalse(status.isFortressFlavor)
         assertFalse(status.isDeviceOwnerActive)
         assertFalse(status.isSafeBootDisallowed)
         assertFalse(status.isProfileIsolationEnforced)
+        assertFalse(status.isFullPhase1Hardened)
     }
 }
