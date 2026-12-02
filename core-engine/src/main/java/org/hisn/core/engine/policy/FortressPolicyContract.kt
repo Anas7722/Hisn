@@ -15,6 +15,10 @@ data class FortressPolicyStatus(
 
 sealed interface PolicyApplyResult {
     data class Applied(val appliedRestrictions: Set<String>) : PolicyApplyResult
+    data class PartialFailure(
+        val appliedRestrictions: Set<String>,
+        val failedRestrictions: Map<String, String>,
+    ) : PolicyApplyResult
     data object NotDeviceOwner : PolicyApplyResult
     data object NotSupportedInStandardFlavor : PolicyApplyResult
     data class Failed(val reason: String) : PolicyApplyResult
@@ -35,11 +39,21 @@ object FortressRestrictionPlanner {
         val restrictions = linkedSetOf(
             RESTRICTION_DISALLOW_SAFE_BOOT,
             RESTRICTION_DISALLOW_ADD_USER,
+            RESTRICTION_DISALLOW_ADD_MANAGED_PROFILE,
         )
         if (sdkInt >= ANDROID_15_API) {
             restrictions += RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE
-        } else {
-            restrictions += RESTRICTION_DISALLOW_ADD_MANAGED_PROFILE
+        }
+        return restrictions
+    }
+
+    fun profileIsolationRestrictionsForApi(sdkInt: Int): Set<String> {
+        val restrictions = linkedSetOf(
+            RESTRICTION_DISALLOW_ADD_USER,
+            RESTRICTION_DISALLOW_ADD_MANAGED_PROFILE,
+        )
+        if (sdkInt >= ANDROID_15_API) {
+            restrictions += RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE
         }
         return restrictions
     }

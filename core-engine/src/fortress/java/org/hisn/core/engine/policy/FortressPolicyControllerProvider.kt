@@ -27,19 +27,10 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
         val safeBootLocked =
             restrictions?.getBoolean(FortressRestrictionPlanner.RESTRICTION_DISALLOW_SAFE_BOOT, false) == true
 
-        val profileIsolationLocked = if (sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            restrictions?.getBoolean(
-                FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE,
-                false,
-            ) == true
-        } else {
-            restrictions?.getBoolean(
-                FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_MANAGED_PROFILE,
-                false,
-            ) == true || restrictions?.getBoolean(
-                FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_USER,
-                false,
-            ) == true
+        val requiredProfileRestrictions =
+            FortressRestrictionPlanner.profileIsolationRestrictionsForApi(sdkInt)
+        val profileIsolationLocked = requiredProfileRestrictions.all { key ->
+            restrictions?.getBoolean(key, false) == true
         }
 
         return FortressPolicyStatus(
@@ -63,13 +54,29 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
         val admin = HisnDeviceAdminReceiver.componentName(appContext)
         val restrictions = FortressRestrictionPlanner.phase0RestrictionsForApi(Build.VERSION.SDK_INT)
 
-        return try {
-            for (restriction in restrictions) {
+        val applied = linkedSetOf<String>()
+        val failed = linkedMapOf<String, String>()
+
+        for (restriction in restrictions) {
+            try {
                 dpm.addUserRestriction(admin, restriction)
+                applied += restriction
+            } catch (ex: SecurityException) {
+                failed[restriction] = ex.message ?: "SecurityException"
+            } catch (ex: IllegalArgumentException) {
+                failed[restriction] = ex.message ?: "IllegalArgumentException"
             }
-            PolicyApplyResult.Applied(restrictions)
-        } catch (ex: SecurityException) {
-            PolicyApplyResult.Failed(ex.message ?: "SecurityException")
+        }
+
+        return when {
+            failed.isEmpty() -> PolicyApplyResult.Applied(applied)
+            applied.isNotEmpty() -> PolicyApplyResult.PartialFailure(
+                appliedRestrictions = applied,
+                failedRestrictions = failed,
+            )
+            else -> PolicyApplyResult.Failed(
+                failed.entries.joinToString("; ") { (k, v) -> "$k: $v" },
+            )
         }
     }
 }
