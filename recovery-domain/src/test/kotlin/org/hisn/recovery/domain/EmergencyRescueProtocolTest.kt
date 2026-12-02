@@ -1,0 +1,50 @@
+package org.hisn.recovery.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EmergencyRescueProtocolTest {
+
+    @Test
+    fun `4-7-8 breathing cycle transitions accurately and completes at 90 seconds`() {
+        var state = EmergencyRescueProtocol.start(RescueMode.BREATHING_4_7_8)
+        assertEquals(90, state.remainingSeconds)
+        assertEquals(BreathingPhase.INHALE, state.breathingPhase)
+        assertEquals(4, state.breathingPhaseRemainingSeconds)
+        assertFalse(state.isCompleted)
+
+        // Advance 4 seconds -> enters HOLD (7s)
+        repeat(4) { state = EmergencyRescueProtocol.tickSecond(state) }
+        assertEquals(BreathingPhase.HOLD, state.breathingPhase)
+        assertEquals(7, state.breathingPhaseRemainingSeconds)
+
+        // Advance 7 more seconds (total 11s) -> enters EXHALE (8s)
+        repeat(7) { state = EmergencyRescueProtocol.tickSecond(state) }
+        assertEquals(BreathingPhase.EXHALE, state.breathingPhase)
+        assertEquals(8, state.breathingPhaseRemainingSeconds)
+
+        // Advance 8 more seconds (total 19s) -> loops back to INHALE (4s)
+        repeat(8) { state = EmergencyRescueProtocol.tickSecond(state) }
+        assertEquals(BreathingPhase.INHALE, state.breathingPhase)
+        assertEquals(4, state.breathingPhaseRemainingSeconds)
+
+        // Advance remaining 71 seconds (total 90s) -> completed
+        repeat(71) { state = EmergencyRescueProtocol.tickSecond(state) }
+        assertEquals(0, state.remainingSeconds)
+        assertTrue(state.isCompleted)
+    }
+
+    @Test
+    fun `40-step physical rescue completes upon reaching 40 steps`() {
+        var state = EmergencyRescueProtocol.start(RescueMode.PHYSICAL_40_STEPS)
+        state = EmergencyRescueProtocol.recordSteps(state, 25)
+        assertEquals(25, state.stepsCompleted)
+        assertFalse(state.isCompleted)
+
+        state = EmergencyRescueProtocol.recordSteps(state, 20)
+        assertEquals(40, state.stepsCompleted)
+        assertTrue(state.isCompleted)
+    }
+}
