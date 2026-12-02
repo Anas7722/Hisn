@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::Path;
 use std::process::Command;
 
 pub const MIN_SUPPORTED_API: u32 = 26;
@@ -102,6 +103,26 @@ pub struct ConnectedDevice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePolicyState {
+    pub is_hisn_device_owner: bool,
+    pub safe_boot_disallowed: bool,
+    pub add_user_disallowed: bool,
+    pub add_managed_profile_disallowed: bool,
+    pub add_private_profile_disallowed: bool,
+}
+
+impl DevicePolicyState {
+    pub fn profile_isolation_enforced(&self, sdk_int: u32) -> bool {
+        let base = self.add_user_disallowed && self.add_managed_profile_disallowed;
+        if sdk_int >= 35 {
+            base && self.add_private_profile_disallowed
+        } else {
+            base
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInspection {
     pub serial: String,
     pub manufacturer: String,
@@ -109,10 +130,7 @@ pub struct DeviceInspection {
     pub android_release: String,
     pub sdk_int: u32,
     pub api_supported: bool,
-    pub is_hisn_device_owner: bool,
-    pub safe_boot_disallowed: bool,
-    pub private_profile_disallowed: bool,
-    pub managed_profile_or_user_disallowed: bool,
+    pub policy: DevicePolicyState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +143,26 @@ pub struct ProvisionReport {
 
 pub fn is_supported_api(sdk_int: u32) -> bool {
     (MIN_SUPPORTED_API..=MAX_SUPPORTED_API).contains(&sdk_int)
+}
+
+pub fn validate_apk_path(apk: &str, require_exists: bool) -> Result<(), ProvisionError> {
+    let path = Path::new(apk);
+    let is_apk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("apk"))
+        .unwrap_or(false);
+    if !is_apk {
+        return Err(ProvisionError::InvalidArguments(format!(
+            "APK path '{apk}' must end with .apk"
+        )));
+    }
+    if require_exists && !path.is_file() {
+        return Err(ProvisionError::InvalidArguments(format!(
+            "APK file not found: '{apk}'"
+        )));
+    }
+    Ok(())
 }
 
 pub fn parse_adb_devices(output: &str) -> Vec<ConnectedDevice> {
@@ -181,18 +219,116 @@ pub fn select_device(
     Ok(chosen)
 }
 
-pub fn parse_device_policy_dump(dump: &str) -> (bool, bool, bool, bool) {
-    let is_owner = dump.contains(FORTRESS_ADMIN_COMPONENT) || dump.contains(FORTRESS_PACKAGE);
-    let safe_boot_disallowed = dump.contains("no_safe_boot");
-    let private_profile_disallowed = dump.contains("no_add_private_profile");
-    let managed_or_user_disallowed =
-        dump.contains("no_add_managed_profile") || dump.contains("no_add_user");
-    (
-        is_owner,
-        safe_boot_disallowed,
-        private_profile_disallowed,
-        managed_or_user_disallowed,
-    )
+fn line_enforces_restriction(trimmed: &str, key: &str) -> bool {
+    if trimmed == key {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix(key) {
+        let rest = rest.trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+        if let Some(val) = rest.strip_prefix('=') {
+            return val.trim().eq_ignore_ascii_case("true");
+        }
+        if let Some(val) = rest.strip_prefix(':') {
+            return val.trim().eq_ignore_ascii_case("true");
+        }
+    }
+    false
+}
+
+/// Strictly parses `dumpsys device_policy` output without false positives:
+/// - `is_hisn_device_owner` is true ONLY if `FORTRESS_ADMIN_COMPONENT` appears in the `Device Owner:` section
+///   (not merely as a regular Device Admin or Profile Owner).
+/// - User restrictions are matched ONLY within User 0 / Device Owner restriction sections and never when `=false`.
+pub fn parse_device_policy_dump(dump: &str) -> DevicePolicyState {
+    let mut is_owner = false;
+    let mut safe_boot = false;
+    let mut add_user = false;
+    let mut add_managed_profile = false;
+    let mut add_private_profile = false;
+
+    let mut in_device_owner_section = false;
+    let mut device_owner_indent: usize = 0;
+    let mut in_restriction_block = false;
+    let mut restriction_indent: usize = 0;
+    let mut current_user_is_primary = true;
+
+    for raw_line in dump.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start().len();
+
+        // Track user sections (e.g. "User 0:", "Enabled Device Admins (User 0, ...):", "User 10:")
+        if let Some(idx) = trimmed.find("User ") {
+            let after = &trimmed[idx + 5..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(uid) = digits.parse::<u32>() {
+                current_user_is_primary = uid == 0;
+            }
+        }
+
+        // Detect exit from Device Owner section when indentation returns to section header level
+        if in_device_owner_section && indent <= device_owner_indent && !trimmed.starts_with("Device Owner:") {
+            in_device_owner_section = false;
+        }
+
+        // Detect exit from restriction block
+        if in_restriction_block && indent <= restriction_indent {
+            in_restriction_block = false;
+        }
+
+        if trimmed.starts_with("Device Owner:") {
+            in_device_owner_section = true;
+            device_owner_indent = indent;
+            if trimmed.contains(FORTRESS_ADMIN_COMPONENT) {
+                is_owner = true;
+            }
+            continue;
+        }
+
+        if in_device_owner_section && trimmed.contains(FORTRESS_ADMIN_COMPONENT) {
+            is_owner = true;
+        }
+
+        // Enter restriction block for Device Owner or primary user (User 0)
+        let is_restriction_header = trimmed.starts_with("User restrictions:")
+            || trimmed.starts_with("Effective restrictions:")
+            || trimmed.starts_with("Device Owner restrictions:")
+            || trimmed.starts_with("userRestrictions:");
+
+        if is_restriction_header && (in_device_owner_section || current_user_is_primary) {
+            in_restriction_block = true;
+            restriction_indent = indent;
+            continue;
+        }
+
+        if in_restriction_block || (in_device_owner_section && current_user_is_primary) {
+            if line_enforces_restriction(trimmed, "no_safe_boot") {
+                safe_boot = true;
+            }
+            if line_enforces_restriction(trimmed, "no_add_user") {
+                add_user = true;
+            }
+            if line_enforces_restriction(trimmed, "no_add_managed_profile") {
+                add_managed_profile = true;
+            }
+            if line_enforces_restriction(trimmed, "no_add_private_profile") {
+                add_private_profile = true;
+            }
+        }
+    }
+
+    DevicePolicyState {
+        is_hisn_device_owner: is_owner,
+        safe_boot_disallowed: safe_boot,
+        add_user_disallowed: add_user,
+        add_managed_profile_disallowed: add_managed_profile,
+        add_private_profile_disallowed: add_private_profile,
+    }
 }
 
 fn read_prop<R: AdbRunner>(runner: &R, serial: &str, prop: &str) -> Result<String, ProvisionError> {
@@ -232,12 +368,15 @@ pub fn inspect_device<R: AdbRunner>(
     let android_release = read_prop(runner, &device.serial, "ro.build.version.release")?;
 
     let dump_out = runner.run(&["-s", &device.serial, "shell", "dumpsys", "device_policy"])?;
-    let (is_owner, safe_boot_disallowed, private_profile_disallowed, managed_or_user_disallowed) =
-        if dump_out.success() {
-            parse_device_policy_dump(&dump_out.stdout)
-        } else {
-            (false, false, false, false)
-        };
+    if !dump_out.success() {
+        return Err(ProvisionError::CommandFailed {
+            command: format!("adb -s {} shell dumpsys device_policy", device.serial),
+            details: format!("{} {}", dump_out.stdout.trim(), dump_out.stderr.trim())
+                .trim()
+                .to_string(),
+        });
+    }
+    let policy = parse_device_policy_dump(&dump_out.stdout);
 
     Ok(DeviceInspection {
         serial: device.serial,
@@ -246,11 +385,20 @@ pub fn inspect_device<R: AdbRunner>(
         android_release,
         sdk_int,
         api_supported: is_supported_api(sdk_int),
-        is_hisn_device_owner: is_owner,
-        safe_boot_disallowed,
-        private_profile_disallowed,
-        managed_profile_or_user_disallowed: managed_or_user_disallowed,
+        policy,
     })
+}
+
+fn is_dpm_set_owner_success(out: &AdbOutput) -> bool {
+    if !out.success() {
+        return false;
+    }
+    let combined = format!("{}\n{}", out.stdout, out.stderr);
+    let has_error = combined.contains("Exception")
+        || combined.contains("Error:")
+        || combined.contains("Not allowed to set the device owner");
+    let has_success = combined.contains("Success:");
+    has_success && !has_error
 }
 
 pub fn provision_device<R: AdbRunner>(
@@ -259,6 +407,10 @@ pub fn provision_device<R: AdbRunner>(
     apk_path: Option<&str>,
     dry_run: bool,
 ) -> Result<ProvisionReport, ProvisionError> {
+    if let Some(apk) = apk_path {
+        validate_apk_path(apk, false)?;
+    }
+
     let inspection = inspect_device(runner, requested_serial)?;
     if !inspection.api_supported {
         return Err(ProvisionError::UnsupportedApiLevel {
@@ -274,12 +426,13 @@ pub fn provision_device<R: AdbRunner>(
         commands.push(install_cmd.clone());
         if !dry_run {
             let out = runner.run(&["-s", &inspection.serial, "install", "-r", apk])?;
-            if !out.success() {
+            let combined = format!("{} {}", out.stdout.trim(), out.stderr.trim())
+                .trim()
+                .to_string();
+            if !out.success() || combined.contains("Failure [") {
                 return Err(ProvisionError::CommandFailed {
                     command: install_cmd,
-                    details: format!("{} {}", out.stdout.trim(), out.stderr.trim())
-                        .trim()
-                        .to_string(),
+                    details: combined,
                 });
             }
         }
@@ -300,12 +453,17 @@ pub fn provision_device<R: AdbRunner>(
             "set-device-owner",
             FORTRESS_ADMIN_COMPONENT,
         ])?;
-        if !out.success() {
+        if !is_dpm_set_owner_success(&out) {
+            let details = format!("{} {}", out.stdout.trim(), out.stderr.trim())
+                .trim()
+                .to_string();
             return Err(ProvisionError::CommandFailed {
                 command: dpm_cmd,
-                details: format!("{} {}", out.stdout.trim(), out.stderr.trim())
-                    .trim()
-                    .to_string(),
+                details: if details.is_empty() {
+                    "dpm did not report Success; ensure no accounts or secondary users exist on the device.".to_string()
+                } else {
+                    details
+                },
             });
         }
     }
@@ -360,6 +518,14 @@ mod tests {
         }
     }
 
+    fn fail(stderr: &str) -> AdbOutput {
+        AdbOutput {
+            status_code: 1,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        }
+    }
+
     #[test]
     fn api_range_enforces_26_to_35() {
         assert!(!is_supported_api(25));
@@ -371,7 +537,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_adb_devices_and_handles_unauthorized() {
+    fn parses_adb_devices_and_handles_no_device_multiple_and_unauthorized() {
+        assert_eq!(
+            select_device(&[], None).unwrap_err(),
+            ProvisionError::NoDeviceConnected
+        );
+
         let sample = "\
 List of devices attached
 emulator-5554          device product:sdk_gphone64 model:Pixel_8 transport_id:1
@@ -379,38 +550,69 @@ R58M12345AB            unauthorized transport_id:2
 ";
         let devices = parse_adb_devices(sample);
         assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0].serial, "emulator-5554");
-        assert_eq!(devices[0].model.as_deref(), Some("Pixel_8"));
-        assert_eq!(devices[1].state, "unauthorized");
-
-        let err = select_device(&devices, Some("R58M12345AB")).unwrap_err();
-        assert!(matches!(err, ProvisionError::DeviceNotReady { .. }));
+        assert!(matches!(
+            select_device(&devices, None).unwrap_err(),
+            ProvisionError::MultipleDevicesRequireSerial(_)
+        ));
+        assert!(matches!(
+            select_device(&devices, Some("R58M12345AB")).unwrap_err(),
+            ProvisionError::DeviceNotReady { .. }
+        ));
     }
 
     #[test]
-    fn inspects_android_15_device_with_safe_boot_and_private_space_locked() {
+    fn dumpsys_parser_rejects_false_positives_for_regular_admin_or_false_flags() {
+        let regular_admin_dump = format!(
+            "\
+Current Device Policy Manager state:
+  Enabled Device Admins (User 0, provisioningState: 0):
+    {FORTRESS_ADMIN_COMPONENT}:
+      policies=0
+  Device Owner:
+    (none)
+  User 0:
+    User restrictions:
+      no_safe_boot=false
+      no_add_user
+  User 10:
+    User restrictions:
+      no_safe_boot
+      no_add_managed_profile
+"
+        );
+
+        let parsed = parse_device_policy_dump(&regular_admin_dump);
+        assert!(!parsed.is_hisn_device_owner);
+        assert!(!parsed.safe_boot_disallowed);
+        assert!(parsed.add_user_disallowed);
+        assert!(!parsed.add_managed_profile_disallowed);
+        assert!(!parsed.profile_isolation_enforced(29));
+    }
+
+    #[test]
+    fn inspects_android_15_device_with_full_fortress_policies() {
         let mut responses = HashMap::new();
         responses.insert(
             "devices -l".to_string(),
             ok("List of devices attached\nSER123 device model:Pixel_9\n"),
         );
         responses.insert("-s SER123 shell getprop ro.build.version.sdk".to_string(), ok("35\n"));
-        responses.insert(
-            "-s SER123 shell getprop ro.product.manufacturer".to_string(),
-            ok("Google\n"),
-        );
-        responses.insert(
-            "-s SER123 shell getprop ro.product.model".to_string(),
-            ok("Pixel 9\n"),
-        );
-        responses.insert(
-            "-s SER123 shell getprop ro.build.version.release".to_string(),
-            ok("15\n"),
-        );
+        responses.insert("-s SER123 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        responses.insert("-s SER123 shell getprop ro.product.model".to_string(), ok("Pixel 9\n"));
+        responses.insert("-s SER123 shell getprop ro.build.version.release".to_string(), ok("15\n"));
         responses.insert(
             "-s SER123 shell dumpsys device_policy".to_string(),
             ok(&format!(
-                "Device Owner: admin={FORTRESS_ADMIN_COMPONENT}\n  no_safe_boot\n  no_add_private_profile\n"
+                "\
+Current Device Policy Manager state:
+  Device Owner:
+    admin=ComponentInfo{{{FORTRESS_ADMIN_COMPONENT}}}
+    User restrictions:
+      no_safe_boot
+      no_add_user
+      no_add_managed_profile
+      no_add_private_profile
+"
             )),
         );
 
@@ -419,78 +621,76 @@ R58M12345AB            unauthorized transport_id:2
 
         assert_eq!(report.sdk_int, 35);
         assert!(report.api_supported);
-        assert!(report.is_hisn_device_owner);
-        assert!(report.safe_boot_disallowed);
-        assert!(report.private_profile_disallowed);
+        assert!(report.policy.is_hisn_device_owner);
+        assert!(report.policy.safe_boot_disallowed);
+        assert!(report.policy.profile_isolation_enforced(35));
     }
 
     #[test]
-    fn provision_rejects_unsupported_api_25() {
+    fn inspect_device_propagates_dumpsys_failure_instead_of_swallowing() {
         let mut responses = HashMap::new();
+        responses.insert("devices -l".to_string(), ok("List of devices attached\nDEV1 device\n"));
+        responses.insert("-s DEV1 shell getprop ro.build.version.sdk".to_string(), ok("29\n"));
+        responses.insert("-s DEV1 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        responses.insert("-s DEV1 shell getprop ro.product.model".to_string(), ok("Pixel\n"));
+        responses.insert("-s DEV1 shell getprop ro.build.version.release".to_string(), ok("10\n"));
+        responses.insert("-s DEV1 shell dumpsys device_policy".to_string(), fail("error: device offline"));
+
+        let runner = MockAdbRunner::new(responses);
+        let err = inspect_device(&runner, None).unwrap_err();
+        assert!(matches!(err, ProvisionError::CommandFailed { .. }));
+    }
+
+    #[test]
+    fn provision_detects_silent_dpm_failure_with_exit_code_zero() {
+        let mut responses = HashMap::new();
+        responses.insert("devices -l".to_string(), ok("List of devices attached\nDEV26 device\n"));
+        responses.insert("-s DEV26 shell getprop ro.build.version.sdk".to_string(), ok("26\n"));
+        responses.insert("-s DEV26 shell getprop ro.product.manufacturer".to_string(), ok("Samsung\n"));
+        responses.insert("-s DEV26 shell getprop ro.product.model".to_string(), ok("S8\n"));
+        responses.insert("-s DEV26 shell getprop ro.build.version.release".to_string(), ok("8.0.0\n"));
+        responses.insert("-s DEV26 shell dumpsys device_policy".to_string(), ok(""));
         responses.insert(
-            "devices -l".to_string(),
-            ok("List of devices attached\nOLD25 device model:OldPhone\n"),
+            format!("-s DEV26 shell dpm set-device-owner {FORTRESS_ADMIN_COMPONENT}"),
+            ok("java.lang.IllegalStateException: Not allowed to set the device owner because there are already some accounts on the device"),
         );
-        responses.insert("-s OLD25 shell getprop ro.build.version.sdk".to_string(), ok("25\n"));
-        responses.insert(
-            "-s OLD25 shell getprop ro.product.manufacturer".to_string(),
-            ok("Legacy\n"),
-        );
-        responses.insert(
-            "-s OLD25 shell getprop ro.product.model".to_string(),
-            ok("OldPhone\n"),
-        );
-        responses.insert(
-            "-s OLD25 shell getprop ro.build.version.release".to_string(),
-            ok("7.1.1\n"),
-        );
-        responses.insert("-s OLD25 shell dumpsys device_policy".to_string(), ok(""));
 
         let runner = MockAdbRunner::new(responses);
         let err = provision_device(&runner, None, None, false).unwrap_err();
-        assert_eq!(
-            err,
-            ProvisionError::UnsupportedApiLevel {
-                serial: "OLD25".to_string(),
-                sdk_int: 25
-            }
-        );
+        assert!(matches!(err, ProvisionError::CommandFailed { .. }));
     }
 
     #[test]
-    fn provision_dry_run_plans_install_and_device_owner_without_mutating() {
+    fn provision_real_run_succeeds_when_dpm_reports_success() {
         let mut responses = HashMap::new();
+        responses.insert("devices -l".to_string(), ok("List of devices attached\nDEV29 device\n"));
+        responses.insert("-s DEV29 shell getprop ro.build.version.sdk".to_string(), ok("29\n"));
+        responses.insert("-s DEV29 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        responses.insert("-s DEV29 shell getprop ro.product.model".to_string(), ok("Pixel\n"));
+        responses.insert("-s DEV29 shell getprop ro.build.version.release".to_string(), ok("10\n"));
+        responses.insert("-s DEV29 shell dumpsys device_policy".to_string(), ok(""));
         responses.insert(
-            "devices -l".to_string(),
-            ok("List of devices attached\nDEV26 device model:Galaxy\n"),
-        );
-        responses.insert("-s DEV26 shell getprop ro.build.version.sdk".to_string(), ok("26\n"));
-        responses.insert(
-            "-s DEV26 shell getprop ro.product.manufacturer".to_string(),
-            ok("Samsung\n"),
-        );
-        responses.insert(
-            "-s DEV26 shell getprop ro.product.model".to_string(),
-            ok("Galaxy S8\n"),
+            "-s DEV29 install -r app-fortress-debug.apk".to_string(),
+            ok("Success\n"),
         );
         responses.insert(
-            "-s DEV26 shell getprop ro.build.version.release".to_string(),
-            ok("8.0.0\n"),
+            format!("-s DEV29 shell dpm set-device-owner {FORTRESS_ADMIN_COMPONENT}"),
+            ok(&format!(
+                "Success: Device owner set to package ComponentInfo{{{FORTRESS_ADMIN_COMPONENT}}}\n"
+            )),
         );
-        responses.insert("-s DEV26 shell dumpsys device_policy".to_string(), ok(""));
 
         let runner = MockAdbRunner::new(responses);
-        let report = provision_device(&runner, None, Some("app-fortress-debug.apk"), true)
-            .expect("dry run should succeed");
-
-        assert!(report.dry_run);
+        let report = provision_device(&runner, None, Some("app-fortress-debug.apk"), false)
+            .expect("provision should succeed");
+        assert!(!report.dry_run);
         assert_eq!(report.executed_commands.len(), 2);
-        assert!(report.executed_commands[0].contains("install -r app-fortress-debug.apk"));
-        assert!(report.executed_commands[1].contains("dpm set-device-owner"));
-        assert!(!runner
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| call.contains("set-device-owner")));
+    }
+
+    #[test]
+    fn provision_rejects_non_apk_extension() {
+        let runner = MockAdbRunner::new(HashMap::new());
+        let err = provision_device(&runner, None, Some("malicious.txt"), true).unwrap_err();
+        assert!(matches!(err, ProvisionError::InvalidArguments(_)));
     }
 }

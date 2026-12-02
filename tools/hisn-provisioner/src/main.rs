@@ -1,9 +1,16 @@
 use hisn_provisioner::{
-    inspect_device, provision_device, AdbRunner, ProvisionError, SystemAdbRunner,
-    MAX_SUPPORTED_API, MIN_SUPPORTED_API,
+    inspect_device, provision_device, validate_apk_path, AdbRunner, ProvisionError,
+    SystemAdbRunner, MAX_SUPPORTED_API, MIN_SUPPORTED_API,
 };
 use std::env;
 use std::process::ExitCode;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedFlags {
+    serial: Option<String>,
+    apk: Option<String>,
+    dry_run: bool,
+}
 
 fn print_usage() {
     println!(
@@ -20,21 +27,75 @@ fn print_usage() {
     println!("  hisn-provisioner --help | --version");
 }
 
-fn parse_flag_value(args: &[String], flag: &str) -> Result<Option<String>, ProvisionError> {
+fn parse_flags(
+    args: &[String],
+    allow_apk: bool,
+    allow_dry_run: bool,
+) -> Result<ParsedFlags, ProvisionError> {
+    let mut parsed = ParsedFlags::default();
     let mut i = 0;
+
     while i < args.len() {
-        if args[i] == flag {
-            let val = args
-                .get(i + 1)
-                .ok_or_else(|| ProvisionError::InvalidArguments(format!("Missing value for {flag}")))?;
-            return Ok(Some(val.clone()));
+        match args[i].as_str() {
+            "--serial" => {
+                if parsed.serial.is_some() {
+                    return Err(ProvisionError::InvalidArguments(
+                        "Duplicate flag: --serial".to_string(),
+                    ));
+                }
+                let val = args.get(i + 1).ok_or_else(|| {
+                    ProvisionError::InvalidArguments("Missing value for --serial".to_string())
+                })?;
+                if val.starts_with('-') {
+                    return Err(ProvisionError::InvalidArguments(format!(
+                        "Invalid value '{val}' for --serial"
+                    )));
+                }
+                parsed.serial = Some(val.clone());
+                i += 2;
+            }
+            "--apk" if allow_apk => {
+                if parsed.apk.is_some() {
+                    return Err(ProvisionError::InvalidArguments(
+                        "Duplicate flag: --apk".to_string(),
+                    ));
+                }
+                let val = args.get(i + 1).ok_or_else(|| {
+                    ProvisionError::InvalidArguments("Missing value for --apk".to_string())
+                })?;
+                if val.starts_with('-') {
+                    return Err(ProvisionError::InvalidArguments(format!(
+                        "Invalid value '{val}' for --apk"
+                    )));
+                }
+                parsed.apk = Some(val.clone());
+                i += 2;
+            }
+            "--dry-run" if allow_dry_run => {
+                if parsed.dry_run {
+                    return Err(ProvisionError::InvalidArguments(
+                        "Duplicate flag: --dry-run".to_string(),
+                    ));
+                }
+                parsed.dry_run = true;
+                i += 1;
+            }
+            unknown => {
+                return Err(ProvisionError::InvalidArguments(format!(
+                    "Unknown or unexpected argument '{unknown}'. Run 'hisn-provisioner --help'."
+                )));
+            }
         }
-        i += 1;
     }
-    Ok(None)
+
+    Ok(parsed)
 }
 
-fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
+fn run_cli_with_runner<R: AdbRunner>(
+    args: &[String],
+    runner: &R,
+    require_apk_exists: bool,
+) -> Result<(), ProvisionError> {
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return Ok(());
@@ -50,13 +111,12 @@ fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
             Ok(())
         }
         "doctor" => {
-            let runner = SystemAdbRunner::new();
+            let flags = parse_flags(&args[1..], false, false)?;
             let ver = runner.run(&["version"])?;
             if let Some(first_line) = ver.stdout.lines().next() {
                 println!("ADB: {first_line}");
             }
-            let serial = parse_flag_value(&args[1..], "--serial")?;
-            let report = inspect_device(&runner, serial.as_deref())?;
+            let report = inspect_device(runner, flags.serial.as_deref())?;
             println!("Device: {} {} ({})", report.manufacturer, report.model, report.serial);
             println!(
                 "Android: {} (API {}) — {}",
@@ -66,31 +126,34 @@ fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
             );
             println!(
                 "Hisn Device Owner: {}",
-                if report.is_hisn_device_owner { "ACTIVE" } else { "NOT ACTIVE" }
+                if report.policy.is_hisn_device_owner { "ACTIVE" } else { "NOT ACTIVE" }
             );
             println!(
                 "DISALLOW_SAFE_BOOT: {}",
-                if report.safe_boot_disallowed { "ENFORCED" } else { "NOT ENFORCED" }
+                if report.policy.safe_boot_disallowed { "ENFORCED" } else { "NOT ENFORCED" }
             );
-            if report.sdk_int >= 35 {
-                println!(
-                    "DISALLOW_ADD_PRIVATE_PROFILE (API 35): {}",
-                    if report.private_profile_disallowed { "ENFORCED" } else { "NOT ENFORCED" }
-                );
-            } else {
-                println!(
-                    "DISALLOW_ADD_MANAGED_PROFILE / USER (API 26-34): {}",
-                    if report.managed_profile_or_user_disallowed { "ENFORCED" } else { "NOT ENFORCED" }
-                );
-            }
+            println!(
+                "Profile Isolation (API {}): {}",
+                report.sdk_int,
+                if report.policy.profile_isolation_enforced(report.sdk_int) {
+                    "ENFORCED"
+                } else {
+                    "NOT ENFORCED"
+                }
+            );
             Ok(())
         }
         "provision" => {
-            let runner = SystemAdbRunner::new();
-            let serial = parse_flag_value(&args[1..], "--serial")?;
-            let apk = parse_flag_value(&args[1..], "--apk")?;
-            let dry_run = args[1..].iter().any(|a| a == "--dry-run");
-            let report = provision_device(&runner, serial.as_deref(), apk.as_deref(), dry_run)?;
+            let flags = parse_flags(&args[1..], true, true)?;
+            if let Some(apk) = flags.apk.as_deref() {
+                validate_apk_path(apk, require_apk_exists)?;
+            }
+            let report = provision_device(
+                runner,
+                flags.serial.as_deref(),
+                flags.apk.as_deref(),
+                flags.dry_run,
+            )?;
             println!(
                 "{} for device {} (API {}):",
                 if report.dry_run { "Dry-run plan" } else { "Provisioned" },
@@ -103,16 +166,18 @@ fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
             Ok(())
         }
         "verify" => {
-            let runner = SystemAdbRunner::new();
-            let serial = parse_flag_value(&args[1..], "--serial")?;
-            let report = inspect_device(&runner, serial.as_deref())?;
-            let isolation_ok = if report.sdk_int >= 35 {
-                report.private_profile_disallowed
-            } else {
-                report.managed_profile_or_user_disallowed
-            };
-            if report.api_supported && report.is_hisn_device_owner && report.safe_boot_disallowed && isolation_ok {
-                println!("PASS: Fortress Device Owner, Safe Boot lock, and profile isolation are active on {}.", report.serial);
+            let flags = parse_flags(&args[1..], false, false)?;
+            let report = inspect_device(runner, flags.serial.as_deref())?;
+            let isolation_ok = report.policy.profile_isolation_enforced(report.sdk_int);
+            if report.api_supported
+                && report.policy.is_hisn_device_owner
+                && report.policy.safe_boot_disallowed
+                && isolation_ok
+            {
+                println!(
+                    "PASS: Fortress Device Owner, Safe Boot lock, and profile isolation are active on {}.",
+                    report.serial
+                );
                 Ok(())
             } else {
                 Err(ProvisionError::CommandFailed {
@@ -120,8 +185,8 @@ fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
                     details: format!(
                         "api_supported={}, device_owner={}, safe_boot_locked={}, profile_isolation={}",
                         report.api_supported,
-                        report.is_hisn_device_owner,
-                        report.safe_boot_disallowed,
+                        report.policy.is_hisn_device_owner,
+                        report.policy.safe_boot_disallowed,
                         isolation_ok
                     ),
                 })
@@ -135,11 +200,109 @@ fn run_cli(args: &[String]) -> Result<(), ProvisionError> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    match run_cli(&args) {
+    let runner = SystemAdbRunner::new();
+    match run_cli_with_runner(&args, &runner, true) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hisn_provisioner::{AdbOutput, FORTRESS_ADMIN_COMPONENT};
+    use std::collections::HashMap;
+
+    struct StubRunner(HashMap<String, AdbOutput>);
+
+    impl AdbRunner for StubRunner {
+        fn run(&self, args: &[&str]) -> Result<AdbOutput, ProvisionError> {
+            let key = args.join(" ");
+            self.0
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| ProvisionError::CommandFailed {
+                    command: key,
+                    details: "unexpected stub call".to_string(),
+                })
+        }
+    }
+
+    fn ok(stdout: &str) -> AdbOutput {
+        AdbOutput {
+            status_code: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn rejects_unknown_flag_typo_like_dryrun_instead_of_running_real_provision() {
+        let runner = StubRunner(HashMap::new());
+        let err = run_cli_with_runner(&s(&["provision", "--dryrun"]), &runner, false).unwrap_err();
+        assert!(matches!(err, ProvisionError::InvalidArguments(_)));
+    }
+
+    #[test]
+    fn rejects_flag_as_value_and_duplicate_flags() {
+        let runner = StubRunner(HashMap::new());
+        let err1 = run_cli_with_runner(&s(&["provision", "--serial", "--dry-run"]), &runner, false)
+            .unwrap_err();
+        assert!(matches!(err1, ProvisionError::InvalidArguments(_)));
+
+        let err2 = run_cli_with_runner(
+            &s(&["doctor", "--serial", "A", "--serial", "B"]),
+            &runner,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err2, ProvisionError::InvalidArguments(_)));
+    }
+
+    #[test]
+    fn verify_passes_only_when_all_policies_are_enforced_for_api_35() {
+        let mut map = HashMap::new();
+        map.insert("devices -l".to_string(), ok("List of devices attached\nP35 device\n"));
+        map.insert("-s P35 shell getprop ro.build.version.sdk".to_string(), ok("35\n"));
+        map.insert("-s P35 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        map.insert("-s P35 shell getprop ro.product.model".to_string(), ok("Pixel 9\n"));
+        map.insert("-s P35 shell getprop ro.build.version.release".to_string(), ok("15\n"));
+        map.insert(
+            "-s P35 shell dumpsys device_policy".to_string(),
+            ok(&format!(
+                "  Device Owner:\n    admin={FORTRESS_ADMIN_COMPONENT}\n    User restrictions:\n      no_safe_boot\n      no_add_user\n      no_add_managed_profile\n      no_add_private_profile\n"
+            )),
+        );
+
+        let runner = StubRunner(map);
+        run_cli_with_runner(&s(&["verify"]), &runner, false)
+            .expect("verify should pass on fully locked API 35");
+    }
+
+    #[test]
+    fn verify_fails_on_api_35_when_managed_profile_restriction_is_missing() {
+        let mut map = HashMap::new();
+        map.insert("devices -l".to_string(), ok("List of devices attached\nP35 device\n"));
+        map.insert("-s P35 shell getprop ro.build.version.sdk".to_string(), ok("35\n"));
+        map.insert("-s P35 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        map.insert("-s P35 shell getprop ro.product.model".to_string(), ok("Pixel 9\n"));
+        map.insert("-s P35 shell getprop ro.build.version.release".to_string(), ok("15\n"));
+        map.insert(
+            "-s P35 shell dumpsys device_policy".to_string(),
+            ok(&format!(
+                "  Device Owner:\n    admin={FORTRESS_ADMIN_COMPONENT}\n    User restrictions:\n      no_safe_boot\n      no_add_user\n      no_add_private_profile\n"
+            )),
+        );
+
+        let runner = StubRunner(map);
+        let err = run_cli_with_runner(&s(&["verify"]), &runner, false).unwrap_err();
+        assert!(matches!(err, ProvisionError::CommandFailed { .. }));
     }
 }
