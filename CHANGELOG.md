@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### المرحلة 1 — النسخة الأولية الصلبة: الدرع ومؤقت التبريد (MVP — The Shield)
+- استكمال كافة سياسات `Fortress Mode` المتوافقة مع Android 8.0–15 (`API 26–35`): إغلاق الوضع الآمن (`DISALLOW_SAFE_BOOT`)، منع الحذف (`setUninstallBlocked`)، فرض `Always-On VPN + Lockdown` (مع بديل `API 26–28`)، منع تعديل الوقت (`DISALLOW_CONFIG_DATE_TIME`)، منع `USB Debugging` والمصادر غير المعروفة وعزل الملفات و`Private Space`، وإضافة كاشف التلاعب `TamperDetector` بإشارات عديمة المعرفة (`Zero-Knowledge`) (#11).
+- تنفيذ محرك مؤقت التبريد الدائم `CooldownLockManager` (24–72 ساعة) المعتمد حصراً على الساعة التصاعدية (`elapsedRealtime` + `BOOT_COUNT`) دون أي ساعة نظام (`No Wall-Clock Locks`) مع حفظ محلي ومقاومة تقديم الساعة وإعادة التشغيل والعمل بدون إنترنت (#12).
+- بناء محرك الشبكة المحلي `HisnVpnService` (`Local VPN` بـ `FOREGROUND_SERVICE_SPECIAL_USE`) لتصفية `DNS` و`TLS SNI` (دون `MITM` نهائياً) مع فرض `SafeSearch` وحجب النطاقات المحرمة و`DoH` الالتفافي بزمن استجابة محلي `< 15ms` (#13).
+- تنفيذ قفل النوافذ المظلمة `ScheduledLockdownEngine` (افتراضياً `23:30–05:30` مع قائمة الاستثناءات الضرورية) وبروتوكول الإنقاذ الفوري 90 ثانية `EmergencyRescueProtocol` في `:recovery-domain` النقي (تنفس 4-7-8 و40 خطوة) (#14).
+- إدراج الدرع البصري — خيار الوضع الرمادي الشامل بدون إنترنت `GrayscaleModeEngine` في `:vision-shield` لكافة التطبيقات (`AllApps` / `ExcludePackages`) مع تفعيل `Daltonizer` النظامي في `Fortress Mode` وخيار التوافق القياسي في `Standard Mode` (#15).
+- ربط كافة ميزات المرحلة 1 بواجهة Jetpack Compose RTL عربية/إنجليزية في `:app` (دون استدعاء مباشر لـ `DevicePolicyManager` أو `VpnService`) وتجربتها عملياً على محاكي أندرويد `API 29` بصلاحية `Device Owner`.
+
 ### المرحلة 0 — التأسيس وإثبات المفهوم الهندسي (Foundation & Spikes)
 - تنظيم وثائق المشروع المرجعية (`AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/PARITY.md`, `docs/OVERVIEW.md`, `docs/adr/ADR.md`).
 - إضافة `.gitignore` وسكربت التحقق من سلامة الوثائق والروابط وثوابت الكود (`scripts/verify_repo_docs.py`) ومسار CI موجه لأندرويد.

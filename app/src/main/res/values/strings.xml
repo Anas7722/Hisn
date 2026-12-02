@@ -12,7 +12,9 @@
     <string name="privacy_zero_cloud_label">100% On-Device — Zero Cloud Data Exfiltration</string>
     <string name="card_purity_title">Rolling Purity Score (30 Days)</string>
     <string name="purity_score_format">%1$d%%</string>
-    <string name="card_spike_title">Phase 0 Fortress Spike</string>
+
+    <!-- Fortress & Tamper -->
+    <string name="card_spike_title">Fortress Anti-Bypass &amp; Tamper Detector</string>
     <string name="spike_owner_active">Device Owner: Active</string>
     <string name="spike_owner_inactive">Device Owner: Not Active (run hisn-provisioner)</string>
     <string name="spike_standard_notice">Device Owner policies are isolated to the Fortress flavor.</string>
@@ -20,10 +22,66 @@
     <string name="spike_safe_boot_unlocked">Safe Boot Lock (DISALLOW_SAFE_BOOT): Not Applied</string>
     <string name="spike_profile_locked">Private Space / Profile Lock: Active</string>
     <string name="spike_profile_unlocked">Private Space / Profile Lock: Not Applied</string>
-    <string name="spike_apply_button">Apply Fortress Spike Policies</string>
+    <string name="fortress_uninstall_locked">Uninstall Protection: Active</string>
+    <string name="fortress_uninstall_unlocked">Uninstall Protection: Not Applied</string>
+    <string name="fortress_datetime_locked">Date/Time Tamper Lock: Active</string>
+    <string name="fortress_datetime_unlocked">Date/Time Tamper Lock: Not Applied</string>
+    <string name="tamper_clean_status">Tamper Detector: Clean — No bypass detected</string>
+    <string name="tamper_alert_format">Tamper Detector: Alert (%1$d events detected)</string>
+    <string name="spike_apply_button">Apply Full Fortress Policies</string>
     <string name="spike_refresh_button">Refresh Status</string>
-    <string name="spike_applied_feedback">Policies applied successfully.</string>
+    <string name="spike_applied_feedback">Fortress policies applied successfully.</string>
     <string name="spike_partial_feedback">Applied %1$d policies, but %2$d failed on this device ROM.</string>
     <string name="spike_failed_feedback">Failed to apply policies. Check device policy permissions.</string>
     <string name="spike_not_owner_feedback">Activate Device Owner via hisn-provisioner first.</string>
+
+    <!-- Local VPN Network Shield -->
+    <string name="card_vpn_title">Local Network Shield (DNS / SNI / SafeSearch)</string>
+    <string name="vpn_status_active">Status: Active (Forbidden content &amp; DoH blocked, No HTTPS MITM)</string>
+    <string name="vpn_status_inactive">Status: Inactive</string>
+    <string name="vpn_stats_format">Blocked: %1$d | DoH Blocked: %2$d | SafeSearch: %3$d</string>
+    <string name="vpn_start_button">Start Network Shield</string>
+    <string name="vpn_stop_button">Stop Shield</string>
+
+    <!-- Universal Grayscale Shield -->
+    <string name="card_grayscale_title">Vision Shield — Universal Grayscale</string>
+    <string name="grayscale_subtitle" formatted="false">Works 100% offline on any app (YouTube, TikTok, Gallery, local video players)</string>
+    <string name="grayscale_status_system" formatted="false">Active system-wide via hardware monochrome (&lt; 1% battery)</string>
+    <string name="grayscale_status_fallback">Active in Standard ColorMatrix mode</string>
+    <string name="grayscale_status_off">Inactive</string>
+    <string name="grayscale_enable_button">Enable Grayscale</string>
+    <string name="grayscale_disable_button">Disable Grayscale</string>
+
+    <!-- Cooldown Lock -->
+    <string name="card_cooldown_title">Anti-Tamper Cooldown Lock (24–72h)</string>
+    <string name="cooldown_idle_status">No protection-weakening request pending.</string>
+    <string name="cooldown_locked_format">Cooldown active — Remaining: %1$dh %2$dm (Monotonic Clock)</string>
+    <string name="cooldown_tamper_warning">Warning: Clock or boot tamper detected — lock preserved.</string>
+    <string name="cooldown_ready_status">Cooldown complete — request is now eligible.</string>
+    <string name="cooldown_start_24h_button">Request Unlock (24h Cooldown)</string>
+    <string name="cooldown_cancel_button">Cancel &amp; Stay Protected</string>
+
+    <!-- Scheduled Lockdown -->
+    <string name="card_lockdown_title">Scheduled Dark-Hours Lockdown (23:30 – 05:30)</string>
+    <string name="lockdown_active_now">Dark-hours lockdown is active now — essential apps (Phone, Quran) remain available.</string>
+    <string name="lockdown_scheduled_standby">Scheduled automatically for 23:30 – 05:30 with essential apps allowlisted.</string>
+    <string name="lockdown_disabled">Disabled</string>
+    <string name="lockdown_toggle_enable">Enable Night Lockdown</string>
+    <string name="lockdown_toggle_disable">Disable Schedule</string>
+
+    <!-- 90-Second Emergency Rescue -->
+    <string name="rescue_banner_title">Emergency — 90-Second Rescue Protocol</string>
+    <string name="rescue_banner_subtitle">Break the dopamine wave immediately with calm breathing or movement.</string>
+    <string name="rescue_open_button">Start 90s Rescue Now</string>
+    <string name="rescue_screen_title">You are safe — let us ride out this wave</string>
+    <string name="rescue_remaining_format">Remaining: %1$d s</string>
+    <string name="rescue_mode_breathing">4-7-8 Guided Breathing</string>
+    <string name="rescue_mode_steps">Physical Movement (40 Steps)</string>
+    <string name="rescue_phase_inhale">Inhale calmly (%1$d s)</string>
+    <string name="rescue_phase_hold">Hold gently (%1$d s)</string>
+    <string name="rescue_phase_exhale">Exhale slowly (%1$d s)</string>
+    <string name="rescue_steps_progress_format">Steps completed: %1$d / %2$d</string>
+    <string name="rescue_add_step_button">Log Step (+1)</string>
+    <string name="rescue_completed_message">Well done! You broke the dopamine wave with steadiness.</string>
+    <string name="rescue_close_button">Return to Hisn</string>
 </resources>
