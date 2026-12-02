@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_notification_channel_name">Hisn Network Shield</string>
+    <string name="vpn_notification_title">Hisn Shield Active</string>
+    <string name="vpn_notification_text">Local DNS/SNI protection against forbidden content is active.</string>
+    <string name="vpn_session_name">Hisn Local Shield</string>
+</resources>

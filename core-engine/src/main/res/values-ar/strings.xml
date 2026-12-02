@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_notification_channel_name">درع حِصن الشبكي</string>
+    <string name="vpn_notification_title">درع حِصن مفعّل</string>
+    <string name="vpn_notification_text">الحماية المحلية عبر DNS وSNI ضد المحتوى المحرم تعمل الآن.</string>
+    <string name="vpn_session_name">درع حِصن المحلي</string>
+</resources>
