@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">حِصن</string>
+    <string name="home_subtitle">درع محلي لحمايتك من المحتوى المحرم ومسار تعافٍ رحيم</string>
+    <string name="card_tier_title">مستوى الحماية</string>
+    <string name="tier_standard_label">الوضع القياسي (Standard)</string>
+    <string name="tier_fortress_label">الوضع الحصين (Fortress — مهيأ لمالك الجهاز)</string>
+    <string name="card_api_title">توافق أندرويد (API 26–35)</string>
+    <string name="api_supported_format">الإصدار البرمجي %1$d — مدعوم بالكامل</string>
+    <string name="api_unsupported_format">الإصدار البرمجي %1$d — خارج النطاق المستهدف</string>
+    <string name="card_privacy_title">الستر والخصوصية المحلية</string>
+    <string name="privacy_zero_cloud_label">محلي 100% على جهازك — بلا سحابة وبلا تتبع</string>
+    <string name="card_purity_title">نسبة النقاء (آخر 30 يوماً)</string>
+    <string name="purity_score_format">%1$d%%</string>
+</resources>

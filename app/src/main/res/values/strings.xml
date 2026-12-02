@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hisn</string>
+    <string name="home_subtitle">Local-first shield against forbidden content and compassionate recovery</string>
+    <string name="card_tier_title">Protection Tier</string>
+    <string name="tier_standard_label">Standard Mode</string>
+    <string name="tier_fortress_label">Fortress Mode (Device Owner Ready)</string>
+    <string name="card_api_title">Android Compatibility (API 26–35)</string>
+    <string name="api_supported_format">API %1$d — Supported</string>
+    <string name="api_unsupported_format">API %1$d — Outside Target Range</string>
+    <string name="card_privacy_title">Privacy &amp; Local Storage</string>
+    <string name="privacy_zero_cloud_label">100% On-Device — Zero Cloud Data Exfiltration</string>
+    <string name="card_purity_title">Rolling Purity Score (30 Days)</string>
+    <string name="purity_score_format">%1$d%%</string>
+</resources>
