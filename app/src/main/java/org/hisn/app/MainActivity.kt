@@ -20,13 +20,21 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.hisn.core.data.LocalStorageConfig
 import org.hisn.core.engine.SupportedApiRange
 import org.hisn.core.engine.TierCapabilitiesProvider
@@ -34,6 +42,14 @@ import org.hisn.core.engine.policy.FortressPolicyControllerProvider
 import org.hisn.core.engine.policy.FortressPolicyStatus
 import org.hisn.core.engine.policy.PolicyApplyResult
 import org.hisn.recovery.domain.PurityScoreCalculator
+
+sealed interface SpikeFeedback {
+    data object Applied : SpikeFeedback
+    data class Partial(val appliedCount: Int, val failedCount: Int) : SpikeFeedback
+    data object NotDeviceOwner : SpikeFeedback
+    data object StandardFlavor : SpikeFeedback
+    data object Failed : SpikeFeedback
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,10 +62,40 @@ class MainActivity : ComponentActivity() {
             windowDays = PurityScoreCalculator.DEFAULT_WINDOW_DAYS,
         )
         setContent {
+            val scope = rememberCoroutineScope()
+            val lifecycleOwner = LocalLifecycleOwner.current
             var policyStatus by remember {
-                mutableStateOf(policyController.inspectStatus(applicationContext))
+                mutableStateOf(
+                    FortressPolicyStatus(
+                        isFortressFlavor = tier.deviceOwnerSupported,
+                        isDeviceOwnerActive = false,
+                        isSafeBootDisallowed = false,
+                        isProfileIsolationEnforced = false,
+                        sdkInt = Build.VERSION.SDK_INT,
+                    ),
+                )
             }
-            var applyFeedbackRes by remember { mutableStateOf<Int?>(null) }
+            var applyFeedback by remember { mutableStateOf<SpikeFeedback?>(null) }
+
+            fun refreshPolicyStatusAsync() {
+                scope.launch {
+                    policyStatus = withContext(Dispatchers.IO) {
+                        policyController.inspectStatus(applicationContext)
+                    }
+                }
+            }
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        refreshPolicyStatusAsync()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
 
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -59,21 +105,28 @@ class MainActivity : ComponentActivity() {
                         isZeroCloud = !storage.cloudSyncEnabled && !storage.analyticsEnabled,
                         purityPercent = puritySample,
                         policyStatus = policyStatus,
-                        applyFeedbackRes = applyFeedbackRes,
+                        applyFeedback = applyFeedback,
                         onApplyPolicies = {
-                            val result = policyController.applyPhase0SpikePolicies(applicationContext)
-                            applyFeedbackRes = when (result) {
-                                is PolicyApplyResult.Applied -> R.string.spike_applied_feedback
-                                is PolicyApplyResult.PartialFailure -> R.string.spike_not_owner_feedback
-                                PolicyApplyResult.NotDeviceOwner -> R.string.spike_not_owner_feedback
-                                PolicyApplyResult.NotSupportedInStandardFlavor -> R.string.spike_standard_notice
-                                is PolicyApplyResult.Failed -> R.string.spike_not_owner_feedback
+                            scope.launch {
+                                val (result, refreshed) = withContext(Dispatchers.IO) {
+                                    val r = policyController.applyPhase0SpikePolicies(applicationContext)
+                                    val s = policyController.inspectStatus(applicationContext)
+                                    r to s
+                                }
+                                applyFeedback = when (result) {
+                                    is PolicyApplyResult.Applied -> SpikeFeedback.Applied
+                                    is PolicyApplyResult.PartialFailure -> SpikeFeedback.Partial(
+                                        appliedCount = result.appliedRestrictions.size,
+                                        failedCount = result.failedRestrictions.size,
+                                    )
+                                    PolicyApplyResult.NotDeviceOwner -> SpikeFeedback.NotDeviceOwner
+                                    PolicyApplyResult.NotSupportedInStandardFlavor -> SpikeFeedback.StandardFlavor
+                                    is PolicyApplyResult.Failed -> SpikeFeedback.Failed
+                                }
+                                policyStatus = refreshed
                             }
-                            policyStatus = policyController.inspectStatus(applicationContext)
                         },
-                        onRefreshStatus = {
-                            policyStatus = policyController.inspectStatus(applicationContext)
-                        },
+                        onRefreshStatus = { refreshPolicyStatusAsync() },
                     )
                 }
             }
@@ -88,7 +141,7 @@ fun HisnHomeScreen(
     isZeroCloud: Boolean,
     purityPercent: Int,
     policyStatus: FortressPolicyStatus,
-    applyFeedbackRes: Int?,
+    applyFeedback: SpikeFeedback?,
     onApplyPolicies: () -> Unit,
     onRefreshStatus: () -> Unit,
 ) {
@@ -131,7 +184,7 @@ fun HisnHomeScreen(
 
             FortressSpikeCard(
                 status = policyStatus,
-                feedbackRes = applyFeedbackRes,
+                feedback = applyFeedback,
                 onApplyPolicies = onApplyPolicies,
                 onRefreshStatus = onRefreshStatus,
             )
@@ -154,7 +207,7 @@ fun HisnHomeScreen(
 @Composable
 private fun FortressSpikeCard(
     status: FortressPolicyStatus,
-    feedbackRes: Int?,
+    feedback: SpikeFeedback?,
     onApplyPolicies: () -> Unit,
     onRefreshStatus: () -> Unit,
 ) {
@@ -210,9 +263,21 @@ private fun FortressSpikeCard(
                         Text(text = stringResource(R.string.spike_refresh_button))
                     }
                 }
-                if (feedbackRes != null) {
+                val feedbackText = when (feedback) {
+                    SpikeFeedback.Applied -> stringResource(R.string.spike_applied_feedback)
+                    is SpikeFeedback.Partial -> stringResource(
+                        R.string.spike_partial_feedback,
+                        feedback.appliedCount,
+                        feedback.failedCount,
+                    )
+                    SpikeFeedback.NotDeviceOwner -> stringResource(R.string.spike_not_owner_feedback)
+                    SpikeFeedback.StandardFlavor -> stringResource(R.string.spike_standard_notice)
+                    SpikeFeedback.Failed -> stringResource(R.string.spike_failed_feedback)
+                    null -> null
+                }
+                if (feedbackText != null) {
                     Text(
-                        text = stringResource(feedbackRes),
+                        text = feedbackText,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

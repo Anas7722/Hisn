@@ -6,7 +6,8 @@
 
 ### المرحلة 0 — التأسيس وإثبات المفهوم الهندسي (Foundation & Spikes)
 - تنظيم وثائق المشروع المرجعية (`AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/PARITY.md`, `docs/OVERVIEW.md`, `docs/adr/ADR.md`).
-- إضافة `.gitignore` وسكربت التحقق من سلامة الوثائق ومسار CI موجه لأندرويد.
-- تأسيس هيكل مشروع أندرويد متعدد الوحدات (`:app`, `:core-engine`, `:core-data`, `:vision-shield`, `:recovery-domain`) مع ضبط `minSdk = 26` و`targetSdk = 35` ونكهتي `standard` و`fortress` وفرض `android:testOnly="false"` في نسخ الإصدار، مع اختبارات الوحدة وAndroid Lint وAndroid CI.
-- تنفيذ إثبات المفهوم الهندسي (`Spike`) لتعطيل الوضع الآمن (`DISALLOW_SAFE_BOOT`) وإغلاق المساحة الخاصة (`DISALLOW_ADD_PRIVATE_PROFILE` على API 35 مع بديل API 26–34) معزولاً داخل نكهة `fortress` فقط، وتجربته فعلياً على محاكي أندرويد (API 29).
-- بناء النسخة الأولية من أداة `tools/hisn-provisioner` CLI بلغة Rust (أوامر `doctor` و`provision` و`verify`) مع اختبارات وحدة وتكامل وCI.
+- إضافة `.gitignore` وسكربت التحقق من سلامة الوثائق والروابط النسبية ومنع ساعة النظام في `:core-engine` ومسار CI موجه لأندرويد.
+- تأسيس هيكل مشروع أندرويد متعدد الوحدات (`:app`, `:core-engine`, `:core-data`, `:vision-shield`, `:recovery-domain`) مع ضبط `minSdk = 26` و`targetSdk = 35` ونكهتي `standard` و`fortress` وفرض `android:testOnly="false"` في نسخ الإصدار مع قواعد R8 لـ `HisnDeviceAdminReceiver` وبناء `Release` في CI، ومنع النسخ والنقل المباشر (`dataExtractionRules` + `fullBackupContent`).
+- تحصين `CooldownEvaluator` ضد تراجع `bootCount` وفجوات الإقلاع المتعددة وتجاوز `Long` مع إضافة `AndroidMonotonicClockProvider`.
+- تنفيذ إثبات المفهوم الهندسي (`Spike`) لتعطيل الوضع الآمن (`DISALLOW_SAFE_BOOT`) وإغلاق الملفات الإضافية والمساحة الخاصة (`no_add_user` + `no_add_managed_profile` على API 26–35 + `no_add_private_profile` على API 35) معزولاً داخل نكهة `fortress` فقط، مع معالجة الفشل الجزئي وتحديث الواجهة عند `ON_RESUME` وتنفيذ Binder IPC على `Dispatchers.IO` واختبارات Robolectric عبر API 26 و29 و35.
+- بناء وتحصين أداة `tools/hisn-provisioner` CLI بلغة Rust (تحليل صارم لـ `dumpsys device_policy` بلا إيجابيات كاذبة، رفض الأعلام المجهولة والمكررة، كشف الفشل الصامت لـ `dpm` على API 26–28، و12 اختبار وحدة).
