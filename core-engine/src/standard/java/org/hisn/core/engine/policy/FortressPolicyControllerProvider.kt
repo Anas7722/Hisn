@@ -21,4 +21,13 @@ internal class StandardPolicyController : FortressPolicyController {
 
     override fun applyPhase0SpikePolicies(context: Context): PolicyApplyResult =
         PolicyApplyResult.NotSupportedInStandardFlavor
+
+    override fun applyPhase1FortressPolicies(
+        context: Context,
+        lockDebugging: Boolean,
+        enforceAlwaysOnVpn: Boolean,
+    ): PolicyApplyResult = PolicyApplyResult.NotSupportedInStandardFlavor
+
+    override fun setSystemGrayscale(context: Context, enabled: Boolean): PolicyApplyResult =
+        PolicyApplyResult.NotSupportedInStandardFlavor
 }

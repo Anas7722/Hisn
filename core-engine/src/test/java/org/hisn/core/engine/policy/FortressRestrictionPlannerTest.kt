@@ -25,4 +25,24 @@ class FortressRestrictionPlannerTest {
         assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_MANAGED_PROFILE in restrictions)
         assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE in restrictions)
     }
+
+    @Test
+    fun `Phase 1 Fortress planner includes anti-bypass restrictions across API 26 to 35`() {
+        for (sdk in listOf(26, 29, 33, 35)) {
+            val full = FortressRestrictionPlanner.phase1FortressRestrictionsForApi(sdk, includeDebuggingRestriction = true)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_SAFE_BOOT in full)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_CONFIG_DATE_TIME in full)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_DEBUGGING_FEATURES in full)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_INSTALL_UNKNOWN_SOURCES in full)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_CONFIG_VPN in full)
+            assertTrue((FortressRestrictionPlanner.RESTRICTION_DISALLOW_ADD_PRIVATE_PROFILE in full) == (sdk >= 35))
+
+            val withoutAdbLock = FortressRestrictionPlanner.phase1FortressRestrictionsForApi(
+                sdkInt = sdk,
+                includeDebuggingRestriction = false,
+            )
+            assertFalse(FortressRestrictionPlanner.RESTRICTION_DISALLOW_DEBUGGING_FEATURES in withoutAdbLock)
+            assertTrue(FortressRestrictionPlanner.RESTRICTION_DISALLOW_CONFIG_DATE_TIME in withoutAdbLock)
+        }
+    }
 }
