@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
                             val result = policyController.applyPhase0SpikePolicies(applicationContext)
                             applyFeedbackRes = when (result) {
                                 is PolicyApplyResult.Applied -> R.string.spike_applied_feedback
+                                is PolicyApplyResult.PartialFailure -> R.string.spike_not_owner_feedback
                                 PolicyApplyResult.NotDeviceOwner -> R.string.spike_not_owner_feedback
                                 PolicyApplyResult.NotSupportedInStandardFlavor -> R.string.spike_standard_notice
                                 is PolicyApplyResult.Failed -> R.string.spike_not_owner_feedback

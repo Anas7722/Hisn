@@ -22,24 +22,69 @@ class SupportedApiRangeAndCooldownTest {
         val lock72hMs = 72L * 60L * 60L * 1000L
         val oneHourMs = 60L * 60L * 1000L
 
-        // Same boot: 1 hour elapsed monotonically (even if user jumps wall clock +72h)
-        val remainingSameBoot = CooldownEvaluator.remainingMillis(
+        val sameBoot = CooldownEvaluator.evaluate(
             requiredDurationMs = lock72hMs,
             accumulatedBeforeCurrentBootMs = 0L,
             bootStartElapsedMs = 10_000L,
             now = MonotonicClockSnapshot(elapsedRealtimeMs = 10_000L + oneHourMs, bootCount = 1),
             startedBootCount = 1,
         )
-        assertEquals(lock72hMs - oneHourMs, remainingSameBoot)
+        assertEquals(lock72hMs - oneHourMs, sameBoot.remainingMillis)
+        assertFalse(sameBoot.tamperDetected)
+        assertEquals(0, sameBoot.missedBootGaps)
 
-        // After reboot (bootCount increments from 1 to 2): elapsedRealtime resets to 0
-        val remainingAfterReboot = CooldownEvaluator.remainingMillis(
+        val afterSingleReboot = CooldownEvaluator.evaluate(
             requiredDurationMs = lock72hMs,
             accumulatedBeforeCurrentBootMs = oneHourMs,
             bootStartElapsedMs = 10_000L,
             now = MonotonicClockSnapshot(elapsedRealtimeMs = 30L * 60L * 1000L, bootCount = 2),
             startedBootCount = 1,
         )
-        assertEquals(lock72hMs - (oneHourMs + 30L * 60L * 1000L), remainingAfterReboot)
+        assertEquals(lock72hMs - (oneHourMs + 30L * 60L * 1000L), afterSingleReboot.remainingMillis)
+        assertFalse(afterSingleReboot.tamperDetected)
+        assertEquals(0, afterSingleReboot.missedBootGaps)
+    }
+
+    @Test
+    fun `bootCount regression flags tamper and never credits elapsed time`() {
+        val lock72hMs = 72L * 60L * 60L * 1000L
+        val eval = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock72hMs,
+            accumulatedBeforeCurrentBootMs = 10_000L,
+            bootStartElapsedMs = 5_000L,
+            now = MonotonicClockSnapshot(elapsedRealtimeMs = lock72hMs * 2, bootCount = 1),
+            startedBootCount = 3,
+        )
+        assertTrue(eval.tamperDetected)
+        assertEquals(lock72hMs, eval.remainingMillis)
+    }
+
+    @Test
+    fun `elapsedRealtime regression within same boot flags tamper`() {
+        val lock24hMs = 24L * 60L * 60L * 1000L
+        val eval = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock24hMs,
+            accumulatedBeforeCurrentBootMs = 1_000L,
+            bootStartElapsedMs = 50_000L,
+            now = MonotonicClockSnapshot(elapsedRealtimeMs = 10_000L, bootCount = 2),
+            startedBootCount = 2,
+        )
+        assertTrue(eval.tamperDetected)
+        assertEquals(lock24hMs - 1_000L, eval.remainingMillis)
+    }
+
+    @Test
+    fun `multi-reboot jump reports missedBootGaps and saturating addition prevents Long overflow`() {
+        val lock24hMs = 24L * 60L * 60L * 1000L
+        val multiBoot = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock24hMs,
+            accumulatedBeforeCurrentBootMs = Long.MAX_VALUE - 10L,
+            bootStartElapsedMs = 0L,
+            now = MonotonicClockSnapshot(elapsedRealtimeMs = 100_000L, bootCount = 5),
+            startedBootCount = 2,
+        )
+        assertFalse(multiBoot.tamperDetected)
+        assertEquals(2, multiBoot.missedBootGaps)
+        assertEquals(0L, multiBoot.remainingMillis)
     }
 }
