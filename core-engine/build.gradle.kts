@@ -19,6 +19,7 @@ android {
         }
         create("fortress") {
             dimension = "tier"
+            consumerProguardFiles("src/fortress/consumer-rules.pro")
         }
     }
 
