@@ -16,10 +16,14 @@ object SupportedApiRange {
 
 /**
  * Snapshot from a tamper-resistant monotonic clock (never wall-clock System.currentTimeMillis).
+ *
+ * [bootCountAvailable] is false if [Settings.Global.BOOT_COUNT] could not be read on the device,
+ * preventing false-positive boot-count regression alerts against a persisted bootCount > 0.
  */
 data class MonotonicClockSnapshot(
     val elapsedRealtimeMs: Long,
     val bootCount: Int,
+    val bootCountAvailable: Boolean = true,
 )
 
 interface MonotonicClockProvider {
@@ -36,15 +40,24 @@ class AndroidMonotonicClockProvider(
     private val appContext = context.applicationContext
 
     override fun currentSnapshot(): MonotonicClockSnapshot {
-        val bootCount = Settings.Global.getInt(
-            appContext.contentResolver,
-            Settings.Global.BOOT_COUNT,
-            0,
-        )
+        val rawBootCount = runCatching {
+            Settings.Global.getInt(
+                appContext.contentResolver,
+                Settings.Global.BOOT_COUNT,
+                BOOT_COUNT_UNAVAILABLE,
+            )
+        }.getOrDefault(BOOT_COUNT_UNAVAILABLE)
+
+        val available = rawBootCount >= 0
         return MonotonicClockSnapshot(
             elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-            bootCount = bootCount,
+            bootCount = if (available) rawBootCount else 0,
+            bootCountAvailable = available,
         )
+    }
+
+    companion object {
+        private const val BOOT_COUNT_UNAVAILABLE = -1
     }
 }
 
@@ -71,6 +84,25 @@ object CooldownEvaluator {
         require(requiredDurationMs >= 0L) { "requiredDurationMs must be non-negative" }
         val safeAccumulated = accumulatedBeforeCurrentBootMs.coerceAtLeast(0L)
 
+        // If BOOT_COUNT is unreadable on this ROM, never fire a false boot-count regression,
+        // and fail closed if elapsedRealtime regressed below bootStartElapsedMs.
+        if (!now.bootCountAvailable) {
+            if (now.elapsedRealtimeMs < bootStartElapsedMs) {
+                return CooldownEvaluation(
+                    remainingMillis = requiredDurationMs,
+                    tamperDetected = true,
+                    missedBootGaps = 0,
+                )
+            }
+            val elapsed = (now.elapsedRealtimeMs - bootStartElapsedMs).coerceAtLeast(0L)
+            val totalElapsed = saturatingAdd(safeAccumulated, elapsed)
+            return CooldownEvaluation(
+                remainingMillis = (requiredDurationMs - totalElapsed).coerceAtLeast(0L),
+                tamperDetected = false,
+                missedBootGaps = 0,
+            )
+        }
+
         // Boot count regression indicates tampering or state corruption: never credit elapsed time.
         if (now.bootCount < startedBootCount) {
             return CooldownEvaluation(
@@ -82,8 +114,10 @@ object CooldownEvaluator {
 
         if (now.bootCount == startedBootCount) {
             if (now.elapsedRealtimeMs < bootStartElapsedMs) {
+                // Fail-closed: never return 0L (unlockable) when tampering is detected,
+                // even if safeAccumulated >= requiredDurationMs.
                 return CooldownEvaluation(
-                    remainingMillis = (requiredDurationMs - safeAccumulated).coerceAtLeast(0L),
+                    remainingMillis = requiredDurationMs,
                     tamperDetected = true,
                     missedBootGaps = 0,
                 )
@@ -108,6 +142,10 @@ object CooldownEvaluator {
         )
     }
 
+    @Deprecated(
+        message = "Use evaluate() so tamperDetected and missedBootGaps are never silently discarded.",
+        replaceWith = ReplaceWith("evaluate(requiredDurationMs, accumulatedBeforeCurrentBootMs, bootStartElapsedMs, now, startedBootCount)"),
+    )
     fun remainingMillis(
         requiredDurationMs: Long,
         accumulatedBeforeCurrentBootMs: Long,

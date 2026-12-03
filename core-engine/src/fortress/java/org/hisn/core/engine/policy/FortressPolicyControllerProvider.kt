@@ -69,10 +69,7 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
             false
         }
 
-        val daltonizerEnabled = runCatching {
-            Settings.Secure.getInt(appContext.contentResolver, SETTING_DALTONIZER_ENABLED, 0) == 1 &&
-                Settings.Secure.getInt(appContext.contentResolver, SETTING_DALTONIZER_MODE, -1) == DALTONIZER_MONOCHROMACY
-        }.getOrDefault(false)
+        val daltonizerEnabled = DaltonizerSettings.isMonochromeActive(appContext)
 
         return FortressPolicyStatus(
             isFortressFlavor = true,
@@ -93,22 +90,20 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
 
     override fun applyPhase0SpikePolicies(context: Context): PolicyApplyResult {
         val restrictions = FortressRestrictionPlanner.phase0RestrictionsForApi(Build.VERSION.SDK_INT)
-        return applyRestrictionsOnly(context, restrictions)
+        return withDeviceOwner(context) { appContext, dpm ->
+            val admin = HisnDeviceAdminReceiver.componentName(appContext)
+            val applied = linkedSetOf<String>()
+            val failed = linkedMapOf<String, String>()
+            applyRestrictions(dpm, admin, restrictions, applied, failed)
+            buildResult(applied, failed)
+        }
     }
 
     override fun applyPhase1FortressPolicies(
         context: Context,
         lockDebugging: Boolean,
         enforceAlwaysOnVpn: Boolean,
-    ): PolicyApplyResult {
-        val appContext = context.applicationContext
-        val dpm = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-            ?: return PolicyApplyResult.Failed("DevicePolicyManager unavailable")
-
-        if (!dpm.isDeviceOwnerApp(appContext.packageName)) {
-            return PolicyApplyResult.NotDeviceOwner
-        }
-
+    ): PolicyApplyResult = withDeviceOwner(context) { appContext, dpm ->
         val admin = HisnDeviceAdminReceiver.componentName(appContext)
         val restrictions = FortressRestrictionPlanner.phase1FortressRestrictionsForApi(
             sdkInt = Build.VERSION.SDK_INT,
@@ -117,23 +112,17 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
 
         val applied = linkedSetOf<String>()
         val failed = linkedMapOf<String, String>()
-
-        for (restriction in restrictions) {
-            try {
-                dpm.addUserRestriction(admin, restriction)
-                applied += restriction
-            } catch (ex: SecurityException) {
-                failed[restriction] = ex.message ?: "SecurityException"
-            } catch (ex: IllegalArgumentException) {
-                failed[restriction] = ex.message ?: "IllegalArgumentException"
-            }
-        }
+        applyRestrictions(dpm, admin, restrictions, applied, failed)
 
         try {
             dpm.setUninstallBlocked(admin, appContext.packageName, true)
             applied += FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED
         } catch (ex: SecurityException) {
             failed[FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED] = ex.message ?: "SecurityException"
+        } catch (ex: UnsupportedOperationException) {
+            failed[FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED] = ex.message ?: "UnsupportedOperationException"
+        } catch (ex: IllegalStateException) {
+            failed[FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED] = ex.message ?: "IllegalStateException"
         }
 
         if (enforceAlwaysOnVpn) {
@@ -149,70 +138,147 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
             } catch (ex: SecurityException) {
                 failed[FortressRestrictionPlanner.POLICY_ALWAYS_ON_VPN_LOCKDOWN] =
                     ex.message ?: "SecurityException"
+            } catch (ex: IllegalStateException) {
+                failed[FortressRestrictionPlanner.POLICY_ALWAYS_ON_VPN_LOCKDOWN] =
+                    ex.message ?: "IllegalStateException"
             }
         }
 
-        return buildResult(applied, failed)
+        buildResult(applied, failed)
     }
 
-    override fun setSystemGrayscale(context: Context, enabled: Boolean): PolicyApplyResult {
-        val appContext = context.applicationContext
-        val dpm = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-            ?: return PolicyApplyResult.Failed("DevicePolicyManager unavailable")
-
-        if (!dpm.isDeviceOwnerApp(appContext.packageName)) {
-            return PolicyApplyResult.NotDeviceOwner
-        }
-
-        val admin = HisnDeviceAdminReceiver.componentName(appContext)
-        // Prefer direct Settings.Secure write when WRITE_SECURE_SETTINGS is granted (e.g. via hisn-provisioner),
-        // with DevicePolicyManager.setSecureSetting as fallback on ROMs that whitelist Daltonizer in DPM.
-        val directResult = runCatching {
+    override fun setSystemGrayscale(context: Context, enabled: Boolean): PolicyApplyResult =
+        withDeviceOwner(context) { appContext, dpm ->
             val resolver = appContext.contentResolver
-            Settings.Secure.putInt(resolver, SETTING_DALTONIZER_ENABLED, if (enabled) 1 else 0)
-            if (enabled) {
-                Settings.Secure.putInt(resolver, SETTING_DALTONIZER_MODE, DALTONIZER_MONOCHROMACY)
-            }
-        }
-        if (directResult.isSuccess) {
-            return PolicyApplyResult.Applied(setOf(FortressRestrictionPlanner.POLICY_SYSTEM_GRAYSCALE))
-        }
+            val prevEnabled = runCatching {
+                Settings.Secure.getInt(resolver, DaltonizerSettings.SETTING_DALTONIZER_ENABLED, 0)
+            }.getOrDefault(0)
+            val prevMode = runCatching {
+                Settings.Secure.getInt(resolver, DaltonizerSettings.SETTING_DALTONIZER_MODE, -1)
+            }.getOrDefault(-1)
 
-        return try {
-            dpm.setSecureSetting(
-                admin,
-                SETTING_DALTONIZER_ENABLED,
-                if (enabled) "1" else "0",
-            )
-            if (enabled) {
-                dpm.setSecureSetting(
-                    admin,
-                    SETTING_DALTONIZER_MODE,
-                    DALTONIZER_MONOCHROMACY.toString(),
+            // 1. Preferred path: direct Settings.Secure write (requires WRITE_SECURE_SETTINGS granted via hisn-provisioner).
+            val directOutcome = runCatching {
+                if (enabled) {
+                    val modeOk = Settings.Secure.putInt(
+                        resolver,
+                        DaltonizerSettings.SETTING_DALTONIZER_MODE,
+                        DaltonizerSettings.DALTONIZER_MONOCHROMACY,
+                    )
+                    if (!modeOk) {
+                        throw IllegalStateException("Settings.Secure.putInt returned false for daltonizer mode")
+                    }
+                    val enabledOk = Settings.Secure.putInt(
+                        resolver,
+                        DaltonizerSettings.SETTING_DALTONIZER_ENABLED,
+                        1,
+                    )
+                    if (!enabledOk) {
+                        // Rollback mode to avoid leaving partial state.
+                        if (prevMode >= 0) {
+                            runCatching {
+                                Settings.Secure.putInt(resolver, DaltonizerSettings.SETTING_DALTONIZER_MODE, prevMode)
+                            }
+                        }
+                        throw IllegalStateException("Settings.Secure.putInt returned false for daltonizer enabled")
+                    }
+                } else {
+                    val disabledOk = Settings.Secure.putInt(
+                        resolver,
+                        DaltonizerSettings.SETTING_DALTONIZER_ENABLED,
+                        0,
+                    )
+                    if (!disabledOk) {
+                        throw IllegalStateException("Settings.Secure.putInt returned false when disabling daltonizer")
+                    }
+                }
+            }
+
+            if (directOutcome.isSuccess) {
+                val activeNow = DaltonizerSettings.isMonochromeActive(appContext)
+                if (activeNow == enabled) {
+                    return@withDeviceOwner PolicyApplyResult.Applied(
+                        setOf(FortressRestrictionPlanner.POLICY_SYSTEM_GRAYSCALE),
+                    )
+                }
+                // Rollback if Settings.Secure silently ignored the write.
+                runCatching {
+                    Settings.Secure.putInt(resolver, DaltonizerSettings.SETTING_DALTONIZER_ENABLED, prevEnabled)
+                    if (prevMode >= 0) {
+                        Settings.Secure.putInt(resolver, DaltonizerSettings.SETTING_DALTONIZER_MODE, prevMode)
+                    }
+                }
+            }
+
+            // 2. Fallback for OEM ROMs that whitelist Daltonizer in DevicePolicyManager.setSecureSetting.
+            // Note: Standard AOSP throws SecurityException here unless WRITE_SECURE_SETTINGS is granted.
+            val admin = HisnDeviceAdminReceiver.componentName(appContext)
+            try {
+                if (enabled) {
+                    dpm.setSecureSetting(
+                        admin,
+                        DaltonizerSettings.SETTING_DALTONIZER_MODE,
+                        DaltonizerSettings.DALTONIZER_MONOCHROMACY.toString(),
+                    )
+                    try {
+                        dpm.setSecureSetting(
+                            admin,
+                            DaltonizerSettings.SETTING_DALTONIZER_ENABLED,
+                            "1",
+                        )
+                    } catch (inner: RuntimeException) {
+                        if (prevMode >= 0) {
+                            runCatching {
+                                dpm.setSecureSetting(
+                                    admin,
+                                    DaltonizerSettings.SETTING_DALTONIZER_MODE,
+                                    prevMode.toString(),
+                                )
+                            }
+                        }
+                        throw inner
+                    }
+                } else {
+                    dpm.setSecureSetting(
+                        admin,
+                        DaltonizerSettings.SETTING_DALTONIZER_ENABLED,
+                        "0",
+                    )
+                }
+                PolicyApplyResult.Applied(setOf(FortressRestrictionPlanner.POLICY_SYSTEM_GRAYSCALE))
+            } catch (ex: SecurityException) {
+                PolicyApplyResult.Failed(
+                    "WRITE_SECURE_SETTINGS required (grant via hisn-provisioner): ${ex.message ?: "SecurityException"}",
                 )
+            } catch (ex: UnsupportedOperationException) {
+                PolicyApplyResult.Failed(ex.message ?: "UnsupportedOperationException")
+            } catch (ex: IllegalArgumentException) {
+                PolicyApplyResult.Failed(ex.message ?: "IllegalArgumentException")
+            } catch (ex: IllegalStateException) {
+                PolicyApplyResult.Failed(ex.message ?: "IllegalStateException")
             }
-            PolicyApplyResult.Applied(setOf(FortressRestrictionPlanner.POLICY_SYSTEM_GRAYSCALE))
-        } catch (ex: SecurityException) {
-            PolicyApplyResult.Failed(ex.message ?: "SecurityException")
         }
-    }
 
-    private fun applyRestrictionsOnly(
+    private inline fun withDeviceOwner(
         context: Context,
-        restrictions: Set<String>,
+        block: (appContext: Context, dpm: DevicePolicyManager) -> PolicyApplyResult,
     ): PolicyApplyResult {
         val appContext = context.applicationContext
         val dpm = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
             ?: return PolicyApplyResult.Failed("DevicePolicyManager unavailable")
-
         if (!dpm.isDeviceOwnerApp(appContext.packageName)) {
             return PolicyApplyResult.NotDeviceOwner
         }
+        return block(appContext, dpm)
+    }
 
-        val admin = HisnDeviceAdminReceiver.componentName(appContext)
-        val applied = linkedSetOf<String>()
-        val failed = linkedMapOf<String, String>()
-
+    private fun applyRestrictions(
+        dpm: DevicePolicyManager,
+        admin: android.content.ComponentName,
+        restrictions: Set<String>,
+        applied: MutableSet<String>,
+        failed: MutableMap<String, String>,
+    ) {
         for (restriction in restrictions) {
             try {
                 dpm.addUserRestriction(admin, restriction)
@@ -221,10 +287,12 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
                 failed[restriction] = ex.message ?: "SecurityException"
             } catch (ex: IllegalArgumentException) {
                 failed[restriction] = ex.message ?: "IllegalArgumentException"
+            } catch (ex: UnsupportedOperationException) {
+                failed[restriction] = ex.message ?: "UnsupportedOperationException"
+            } catch (ex: IllegalStateException) {
+                failed[restriction] = ex.message ?: "IllegalStateException"
             }
         }
-
-        return buildResult(applied, failed)
     }
 
     private fun buildResult(
@@ -239,11 +307,5 @@ internal class DeviceOwnerPolicyController : FortressPolicyController {
         else -> PolicyApplyResult.Failed(
             failed.entries.joinToString("; ") { (k, v) -> "$k: $v" },
         )
-    }
-
-    private companion object {
-        const val SETTING_DALTONIZER_ENABLED = "accessibility_display_daltonizer_enabled"
-        const val SETTING_DALTONIZER_MODE = "accessibility_display_daltonizer"
-        const val DALTONIZER_MONOCHROMACY = 0
     }
 }

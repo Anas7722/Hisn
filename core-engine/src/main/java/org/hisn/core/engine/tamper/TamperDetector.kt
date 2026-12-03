@@ -1,7 +1,7 @@
 package org.hisn.core.engine.tamper
 
 import android.content.Context
-import android.os.Build
+import android.content.SharedPreferences
 import org.hisn.core.engine.AndroidMonotonicClockProvider
 import org.hisn.core.engine.MonotonicClockProvider
 import org.hisn.core.engine.policy.FortressPolicyStatus
@@ -12,7 +12,12 @@ import org.hisn.core.engine.policy.FortressPolicyStatus
  */
 enum class TamperEventType {
     DEVICE_IN_SAFE_MODE,
+    SAFE_MODE_CHECK_FAILED,
+    DEVICE_OWNER_REVOKED,
     SAFE_BOOT_RESTRICTION_MISSING,
+    DATE_TIME_RESTRICTION_MISSING,
+    PROFILE_ISOLATION_WEAKENED,
+    VPN_LOCKDOWN_WEAKENED,
     BOOT_COUNT_REGRESSION,
     UNPROTECTED_BOOT_GAP,
     VPN_PROTECTION_GAP,
@@ -38,8 +43,56 @@ data class TamperReport(
 }
 
 /**
- * Detects Safe Mode bypasses, boot count anomalies, weakened Device Owner policies,
- * and VPN protection gaps without ever using wall-clock time (ADR-005).
+ * Persists tamper-detection baselines (last observed boot count, whether VPN protection is expected,
+ * and whether Device Owner was previously active) using synchronous `.commit()`.
+ */
+class TamperStateStore(
+    context: Context,
+    prefsName: String = DEFAULT_PREFS_NAME,
+) {
+    private val prefs: SharedPreferences =
+        context.applicationContext
+            .createDeviceProtectedStorageContext()
+            .getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun getLastRecordedBootCount(): Int? =
+        if (prefs.contains(KEY_LAST_BOOT_COUNT)) prefs.getInt(KEY_LAST_BOOT_COUNT, 0) else null
+
+    @Synchronized
+    fun recordBootCount(bootCount: Int) {
+        prefs.edit().putInt(KEY_LAST_BOOT_COUNT, bootCount).commit()
+    }
+
+    @Synchronized
+    fun isVpnExpectedActive(): Boolean = prefs.getBoolean(KEY_VPN_EXPECTED_ACTIVE, false)
+
+    @Synchronized
+    fun setVpnExpectedActive(expected: Boolean) {
+        prefs.edit().putBoolean(KEY_VPN_EXPECTED_ACTIVE, expected).commit()
+    }
+
+    @Synchronized
+    fun wasDeviceOwnerEverActive(): Boolean = prefs.getBoolean(KEY_DEVICE_OWNER_EVER_ACTIVE, false)
+
+    @Synchronized
+    fun markDeviceOwnerActive() {
+        if (!wasDeviceOwnerEverActive()) {
+            prefs.edit().putBoolean(KEY_DEVICE_OWNER_EVER_ACTIVE, true).commit()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_PREFS_NAME = "hisn_tamper_state_store"
+        private const val KEY_LAST_BOOT_COUNT = "last_boot_count"
+        private const val KEY_VPN_EXPECTED_ACTIVE = "vpn_expected_active"
+        private const val KEY_DEVICE_OWNER_EVER_ACTIVE = "device_owner_ever_active"
+    }
+}
+
+/**
+ * Detects Safe Mode bypasses, boot count anomalies, revoked Device Owner, weakened Fortress
+ * policies, and VPN protection gaps without ever using wall-clock time (ADR-005).
  */
 object TamperDetector {
 
@@ -50,24 +103,45 @@ object TamperDetector {
         currentBootCount: Int,
         vpnExpectedActive: Boolean,
         vpnCurrentlyActive: Boolean,
+        deviceOwnerExpectedActive: Boolean = false,
+        safeModeCheckFailed: Boolean = false,
+        bootCountAvailable: Boolean = true,
     ): TamperReport {
         val events = linkedSetOf<TamperEventType>()
 
         if (isDeviceInSafeMode) {
             events += TamperEventType.DEVICE_IN_SAFE_MODE
         }
+        if (safeModeCheckFailed) {
+            events += TamperEventType.SAFE_MODE_CHECK_FAILED
+        }
 
-        if (policyStatus.isFortressFlavor && policyStatus.isDeviceOwnerActive) {
-            if (!policyStatus.isSafeBootDisallowed) {
-                events += TamperEventType.SAFE_BOOT_RESTRICTION_MISSING
-            }
-            if (!policyStatus.isUninstallBlocked) {
-                events += TamperEventType.UNINSTALL_PROTECTION_WEAKENED
+        if (policyStatus.isFortressFlavor) {
+            if (!policyStatus.isDeviceOwnerActive) {
+                if (deviceOwnerExpectedActive) {
+                    events += TamperEventType.DEVICE_OWNER_REVOKED
+                }
+            } else {
+                if (!policyStatus.isSafeBootDisallowed) {
+                    events += TamperEventType.SAFE_BOOT_RESTRICTION_MISSING
+                }
+                if (!policyStatus.isUninstallBlocked) {
+                    events += TamperEventType.UNINSTALL_PROTECTION_WEAKENED
+                }
+                if (!policyStatus.isDateTimeConfigDisallowed) {
+                    events += TamperEventType.DATE_TIME_RESTRICTION_MISSING
+                }
+                if (!policyStatus.isProfileIsolationEnforced) {
+                    events += TamperEventType.PROFILE_ISOLATION_WEAKENED
+                }
+                if (vpnExpectedActive && (!policyStatus.isAlwaysOnVpnEnforced || !policyStatus.isVpnLockdownEnforced)) {
+                    events += TamperEventType.VPN_LOCKDOWN_WEAKENED
+                }
             }
         }
 
         var missedGaps = 0
-        if (lastRecordedBootCount != null) {
+        if (bootCountAvailable && lastRecordedBootCount != null) {
             when {
                 currentBootCount < lastRecordedBootCount -> {
                     events += TamperEventType.BOOT_COUNT_REGRESSION
@@ -94,21 +168,46 @@ object TamperDetector {
     fun inspectDevice(
         context: Context,
         policyStatus: FortressPolicyStatus,
-        lastRecordedBootCount: Int?,
-        vpnExpectedActive: Boolean,
+        lastRecordedBootCount: Int? = null,
+        vpnExpectedActive: Boolean? = null,
         vpnCurrentlyActive: Boolean,
         clockProvider: MonotonicClockProvider = AndroidMonotonicClockProvider(context),
+        stateStore: TamperStateStore = TamperStateStore(context),
+        deviceOwnerExpectedActive: Boolean? = null,
     ): TamperReport {
         val appContext = context.applicationContext
-        val inSafeMode = runCatching { appContext.packageManager.isSafeMode }.getOrDefault(false)
+        val safeModeResult = runCatching { appContext.packageManager.isSafeMode }
+        val inSafeMode = safeModeResult.getOrDefault(false)
+        val safeModeFailed = safeModeResult.isFailure
+
+        if (policyStatus.isFortressFlavor && policyStatus.isDeviceOwnerActive) {
+            stateStore.markDeviceOwnerActive()
+        }
+
         val snapshot = clockProvider.currentSnapshot()
-        return evaluate(
+        val effectiveLastBootCount = lastRecordedBootCount ?: stateStore.getLastRecordedBootCount()
+        val effectiveVpnExpected = vpnExpectedActive ?: stateStore.isVpnExpectedActive()
+        val effectiveOwnerExpected = deviceOwnerExpectedActive ?: stateStore.wasDeviceOwnerEverActive()
+
+        val report = evaluate(
             policyStatus = policyStatus,
             isDeviceInSafeMode = inSafeMode,
-            lastRecordedBootCount = lastRecordedBootCount,
+            lastRecordedBootCount = effectiveLastBootCount,
             currentBootCount = snapshot.bootCount,
-            vpnExpectedActive = vpnExpectedActive,
+            vpnExpectedActive = effectiveVpnExpected,
             vpnCurrentlyActive = vpnCurrentlyActive,
+            deviceOwnerExpectedActive = effectiveOwnerExpected,
+            safeModeCheckFailed = safeModeFailed,
+            bootCountAvailable = snapshot.bootCountAvailable,
         )
+
+        // Persist the observed boot count only when it did not regress, so regression evidence is not erased.
+        if (snapshot.bootCountAvailable &&
+            (effectiveLastBootCount == null || snapshot.bootCount >= effectiveLastBootCount)
+        ) {
+            stateStore.recordBootCount(snapshot.bootCount)
+        }
+
+        return report
     }
 }

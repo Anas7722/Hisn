@@ -60,17 +60,35 @@ class SupportedApiRangeAndCooldownTest {
     }
 
     @Test
-    fun `elapsedRealtime regression within same boot flags tamper`() {
+    fun `elapsedRealtime regression within same boot flags tamper and fails closed even if accumulated meets required`() {
         val lock24hMs = 24L * 60L * 60L * 1000L
         val eval = CooldownEvaluator.evaluate(
             requiredDurationMs = lock24hMs,
-            accumulatedBeforeCurrentBootMs = 1_000L,
+            accumulatedBeforeCurrentBootMs = lock24hMs + 1_000L,
             bootStartElapsedMs = 50_000L,
             now = MonotonicClockSnapshot(elapsedRealtimeMs = 10_000L, bootCount = 2),
             startedBootCount = 2,
         )
         assertTrue(eval.tamperDetected)
-        assertEquals(lock24hMs - 1_000L, eval.remainingMillis)
+        assertEquals(lock24hMs, eval.remainingMillis)
+    }
+
+    @Test
+    fun `unavailable bootCount does not trigger false boot regression`() {
+        val lock24hMs = 24L * 60L * 60L * 1000L
+        val eval = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock24hMs,
+            accumulatedBeforeCurrentBootMs = 0L,
+            bootStartElapsedMs = 10_000L,
+            now = MonotonicClockSnapshot(
+                elapsedRealtimeMs = 20_000L,
+                bootCount = 0,
+                bootCountAvailable = false,
+            ),
+            startedBootCount = 5,
+        )
+        assertFalse(eval.tamperDetected)
+        assertEquals(lock24hMs - 10_000L, eval.remainingMillis)
     }
 
     @Test

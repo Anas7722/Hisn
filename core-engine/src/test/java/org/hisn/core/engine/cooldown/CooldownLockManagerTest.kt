@@ -119,7 +119,81 @@ class CooldownLockManagerTest {
             (secondAttempt as CooldownLockStatus.Locked).remainingMillis,
         )
 
-        manager.cancelPendingRequest()
+        assertTrue(manager.cancelPendingRequest())
         assertEquals(CooldownLockStatus.Idle, manager.inspectStatus())
+    }
+
+    @Test
+    fun `multi-reboot jump preserves missedBootGaps across inspectStatus calls`() {
+        val clock = FakeClock(elapsedMs = 1_000L, bootCount = 1)
+        val manager = CooldownLockManager(InMemoryStore(), clock)
+
+        manager.requestUnlock(CooldownProtectedAction.DISABLE_VPN, durationHours = 24)
+        clock.bootCount = 4
+        clock.elapsedMs = 2L * CooldownLockManager.MILLIS_PER_HOUR
+
+        val firstInspect = manager.inspectStatus() as CooldownLockStatus.Locked
+        assertEquals(2, firstInspect.missedBootGaps)
+
+        // Subsequent inspection on same boot must still report the accumulated missedBootGaps.
+        clock.elapsedMs += 60_000L
+        val secondInspect = manager.inspectStatus() as CooldownLockStatus.Locked
+        assertEquals(2, secondInspect.missedBootGaps)
+    }
+
+    @Test
+    fun `cancelPendingRequest refuses to wipe tamper evidence once tampering is flagged`() {
+        val clock = FakeClock(elapsedMs = 50_000L, bootCount = 5)
+        val manager = CooldownLockManager(InMemoryStore(), clock)
+
+        manager.requestUnlock(CooldownProtectedAction.WEAKEN_SHIELD, durationHours = 24)
+        // Regress elapsedRealtime within same boot
+        clock.elapsedMs = 10_000L
+        val tampered = manager.inspectStatus() as CooldownLockStatus.Locked
+        assertTrue(tampered.tamperDetected)
+        assertEquals(24L * CooldownLockManager.MILLIS_PER_HOUR, tampered.remainingMillis)
+
+        assertFalse(manager.cancelPendingRequest())
+        val stillTampered = manager.inspectStatus() as CooldownLockStatus.Locked
+        assertTrue(stillTampered.tamperDetected)
+    }
+
+    @Test
+    fun `silent NTP verifier flags tamper when monotonic clock claims more elapsed time than NTP`() {
+        val clock = FakeClock(elapsedMs = 1_000L, bootCount = 1)
+        var ntpTimeMs: Long? = 1_700_000_000_000L
+        val fakeNtp = NtpTimeVerifier { ntpTimeMs }
+        val manager = CooldownLockManager(InMemoryStore(), clock, fakeNtp)
+
+        manager.requestUnlock(CooldownProtectedAction.WEAKEN_SHIELD, durationHours = 24)
+
+        // Monotonic clock claims 24 hours elapsed, but NTP shows only 2 minutes elapsed -> tamper!
+        clock.elapsedMs += 24L * CooldownLockManager.MILLIS_PER_HOUR
+        ntpTimeMs = 1_700_000_120_000L
+
+        val status = manager.inspectStatus() as CooldownLockStatus.Locked
+        assertTrue(status.tamperDetected)
+        assertNull(manager.consumeReadyUnlock())
+    }
+
+    @Test
+    fun `SntpTimeVerifier parses valid RFC 4330 server response and rejects invalid packets`() {
+        val packet = ByteArray(SntpTimeVerifier.NTP_PACKET_SIZE)
+        packet[0] = 0x1C // LI=0, VN=3, Mode=4 (server)
+        packet[1] = 2    // Stratum 2
+        // Unix epoch 1_700_000_000L + 2_208_988_800L = 3_908_988_800L = 0xE8FD_2F80
+        val ntpSeconds = 1_700_000_000L + 2_208_988_800L
+        packet[40] = ((ntpSeconds ushr 24) and 0xFF).toByte()
+        packet[41] = ((ntpSeconds ushr 16) and 0xFF).toByte()
+        packet[42] = ((ntpSeconds ushr 8) and 0xFF).toByte()
+        packet[43] = (ntpSeconds and 0xFF).toByte()
+
+        val parsed = SntpTimeVerifier.parseTransmitTimestampMs(packet, packet.size)
+        assertEquals(1_700_000_000_000L, parsed)
+
+        // Stratum 0 (kiss-o'-death) must be rejected
+        packet[1] = 0
+        assertNull(SntpTimeVerifier.parseTransmitTimestampMs(packet, packet.size))
+        assertNull(SntpTimeVerifier.parseTransmitTimestampMs(ByteArray(10), 10))
     }
 }

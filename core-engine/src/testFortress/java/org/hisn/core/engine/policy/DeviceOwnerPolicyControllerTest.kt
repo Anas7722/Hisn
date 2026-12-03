@@ -152,6 +152,69 @@ class DeviceOwnerPolicyControllerTest {
         )
         val snapshot = AndroidMonotonicClockProvider(context).currentSnapshot()
         assertEquals(7, snapshot.bootCount)
+        assertTrue(snapshot.bootCountAvailable)
         assertTrue(snapshot.elapsedRealtimeMs >= 0L)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O, Build.VERSION_CODES.Q, 35])
+    fun `isFullPhase1Hardened requires Always-On VPN, Lockdown, and Debugging restriction`() {
+        val complete = FortressPolicyStatus(
+            isFortressFlavor = true,
+            isDeviceOwnerActive = true,
+            isSafeBootDisallowed = true,
+            isProfileIsolationEnforced = true,
+            sdkInt = Build.VERSION.SDK_INT,
+            isUninstallBlocked = true,
+            isAlwaysOnVpnEnforced = true,
+            isVpnLockdownEnforced = true,
+            isDateTimeConfigDisallowed = true,
+            isDebuggingDisallowed = true,
+            isUnknownSourcesDisallowed = true,
+            isVpnConfigDisallowed = true,
+        )
+        assertTrue(complete.isFullPhase1Hardened)
+        assertFalse(complete.copy(isAlwaysOnVpnEnforced = false).isFullPhase1Hardened)
+        assertFalse(complete.copy(isVpnLockdownEnforced = false).isFullPhase1Hardened)
+        assertFalse(complete.copy(isDebuggingDisallowed = false).isFullPhase1Hardened)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O, Build.VERSION_CODES.Q, 35])
+    fun `applyPhase1FortressPolicies enforces Always-On VPN lockdown and updates inspectStatus`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+        val admin = HisnDeviceAdminReceiver.componentName(context)
+        shadowOf(dpm).setDeviceOwner(admin)
+
+        val controller = FortressPolicyControllerProvider.create()
+        val result = controller.applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = true,
+        )
+
+        assertTrue(
+            "Expected Applied or PartialFailure (on Robolectric shadow VPN), got $result",
+            result is PolicyApplyResult.Applied || result is PolicyApplyResult.PartialFailure,
+        )
+        if (result is PolicyApplyResult.Applied) {
+            assertTrue(FortressRestrictionPlanner.POLICY_ALWAYS_ON_VPN_LOCKDOWN in result.appliedRestrictions)
+        }
+        assertTrue(dpm.isUninstallBlocked(admin, context.packageName))
+
+        // Verify inspectStatus reflects userRestrictions when populated in UserManager
+        val restrictions = FortressRestrictionPlanner.phase1FortressRestrictionsForApi(Build.VERSION.SDK_INT)
+        for (key in restrictions) {
+            shadowOf(userManager).setUserRestriction(android.os.Process.myUserHandle(), key, true)
+        }
+        val status = controller.inspectStatus(context)
+        assertTrue(status.isSafeBootDisallowed)
+        assertTrue(status.isProfileIsolationEnforced)
+        assertTrue(status.isDateTimeConfigDisallowed)
+        assertTrue(status.isDebuggingDisallowed)
+        assertTrue(status.isUnknownSourcesDisallowed)
+        assertTrue(status.isVpnConfigDisallowed)
     }
 }
