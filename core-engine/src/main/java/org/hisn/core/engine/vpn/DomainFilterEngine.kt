@@ -1,6 +1,9 @@
 package org.hisn.core.engine.vpn
 
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface FilterDecision {
     data object Allow : FilterDecision
@@ -21,21 +24,56 @@ sealed interface FilterDecision {
 }
 
 /**
+ * Resolves SafeSearch CNAME target hosts dynamically and caches the resulting IPv4 VIP so
+ * upstream VIP rotations (Bing, DuckDuckGo, Google) do not break search, while falling back
+ * to offline defaults when disconnected.
+ */
+fun interface SafeSearchIpResolver {
+    fun resolveIpv4(targetHost: String, fallbackIpv4: ByteArray): ByteArray
+}
+
+class CachingSafeSearchIpResolver(
+    private val lookup: (String) -> ByteArray? = { host ->
+        runCatching {
+            InetAddress.getAllByName(host)
+                .firstOrNull { it is Inet4Address }
+                ?.address
+        }.getOrNull()
+    },
+) : SafeSearchIpResolver {
+    private val cache = ConcurrentHashMap<String, ByteArray>()
+
+    override fun resolveIpv4(targetHost: String, fallbackIpv4: ByteArray): ByteArray {
+        cache[targetHost]?.let { return it }
+        val resolved = lookup(targetHost)
+        if (resolved != null && resolved.size == 4) {
+            cache[targetHost] = resolved
+            return resolved
+        }
+        return fallbackIpv4
+    }
+}
+
+/**
  * Offline, zero-allocation-friendly DNS/SNI domain filter supporting:
  * - Prohibited content domain blocking (FR-01)
- * - Bypass DoH resolver blocking
- * - SafeSearch & YouTube Restricted Mode enforcement
+ * - Bypass DoH resolver hostname and direct-IP blocking
+ * - SafeSearch (including regional Google domains) & YouTube Restricted Mode enforcement
  */
 class DomainFilterEngine(
     customBlockedDomains: Set<String> = emptySet(),
     val safeSearchEnabled: Boolean = true,
     val blockDohResolvers: Boolean = true,
+    private val safeSearchIpResolver: SafeSearchIpResolver = SafeSearchIpResolver { _, fallback -> fallback },
 ) {
     private val prohibitedDomains: Set<String> =
         (DEFAULT_PROHIBITED_DOMAINS + customBlockedDomains).map(::normalizeDomain).toHashSet()
 
     private val dohDomains: Set<String> =
         DEFAULT_DOH_BYPASS_DOMAINS.map(::normalizeDomain).toHashSet()
+
+    fun isDirectDohIp(ipv4: String): Boolean =
+        blockDohResolvers && ipv4.trim() in DEFAULT_DOH_BYPASS_IPS
 
     fun evaluate(rawDomain: String): FilterDecision {
         val domain = normalizeDomain(rawDomain)
@@ -50,13 +88,25 @@ class DomainFilterEngine(
         }
 
         if (safeSearchEnabled) {
-            val safeTarget = SAFE_SEARCH_RULES[domain]
+            val safeTarget = matchSafeSearchRule(domain)
             if (safeTarget != null) {
-                return safeTarget
+                val resolvedIp = safeSearchIpResolver.resolveIpv4(
+                    safeTarget.targetHost,
+                    safeTarget.ipv4Address,
+                )
+                return safeTarget.copy(ipv4Address = resolvedIp)
             }
         }
 
         return FilterDecision.Allow
+    }
+
+    private fun matchSafeSearchRule(domain: String): FilterDecision.EnforceSafeSearch? {
+        SAFE_SEARCH_RULES[domain]?.let { return it }
+        if (REGIONAL_GOOGLE_REGEX.matches(domain)) {
+            return GOOGLE_SAFE_SEARCH
+        }
+        return null
     }
 
     private fun matchesDomainOrParent(domain: String, blocklist: Set<String>): Boolean {
@@ -71,8 +121,29 @@ class DomainFilterEngine(
     }
 
     companion object {
+        private val REGIONAL_GOOGLE_REGEX = Regex(
+            """^(www\.)?google\.([a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$""",
+        )
+
         fun normalizeDomain(input: String): String =
             input.trim().trimEnd('.').lowercase(Locale.ROOT)
+
+        /**
+         * Well-known public DoH/DoT resolver IPv4 addresses blocked on port 443/853 to prevent
+         * direct-IP DNS bypass.
+         */
+        val DEFAULT_DOH_BYPASS_IPS: Set<String> = setOf(
+            "1.1.1.1",
+            "1.0.0.1",
+            "8.8.8.8",
+            "8.8.4.4",
+            "9.9.9.9",
+            "149.112.112.112",
+            "94.140.14.14",
+            "94.140.15.15",
+            "208.67.222.222",
+            "208.67.220.220",
+        )
 
         /**
          * Well-known DNS-over-HTTPS / bypass resolver hostnames blocked to prevent filter evasion.
@@ -134,6 +205,14 @@ class DomainFilterEngine(
         val SAFE_SEARCH_RULES: Map<String, FilterDecision.EnforceSafeSearch> = mapOf(
             "google.com" to GOOGLE_SAFE_SEARCH,
             "www.google.com" to GOOGLE_SAFE_SEARCH,
+            "google.com.sa" to GOOGLE_SAFE_SEARCH,
+            "www.google.com.sa" to GOOGLE_SAFE_SEARCH,
+            "google.com.eg" to GOOGLE_SAFE_SEARCH,
+            "www.google.com.eg" to GOOGLE_SAFE_SEARCH,
+            "google.ae" to GOOGLE_SAFE_SEARCH,
+            "www.google.ae" to GOOGLE_SAFE_SEARCH,
+            "google.co.uk" to GOOGLE_SAFE_SEARCH,
+            "www.google.co.uk" to GOOGLE_SAFE_SEARCH,
             "bing.com" to BING_SAFE_SEARCH,
             "www.bing.com" to BING_SAFE_SEARCH,
             "duckduckgo.com" to DUCKDUCKGO_SAFE_SEARCH,
@@ -141,6 +220,9 @@ class DomainFilterEngine(
             "youtube.com" to YOUTUBE_RESTRICTED,
             "www.youtube.com" to YOUTUBE_RESTRICTED,
             "m.youtube.com" to YOUTUBE_RESTRICTED,
+            "youtu.be" to YOUTUBE_RESTRICTED,
+            "youtube-nocookie.com" to YOUTUBE_RESTRICTED,
+            "www.youtube-nocookie.com" to YOUTUBE_RESTRICTED,
         )
     }
 }

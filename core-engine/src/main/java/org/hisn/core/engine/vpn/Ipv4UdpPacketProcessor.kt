@@ -5,22 +5,28 @@ data class PacketProcessResult(
     val decision: FilterDecision,
     val shouldForwardToUpstream: Boolean,
     val dnsQueryPayload: ByteArray? = null,
+    val dropPacket: Boolean = false,
 )
 
 /**
- * Handles IPv4 UDP port-53 DNS packets read from the local VPN TUN interface.
- * Never logs domain names to Logcat (Zero-Cloud / Privacy invariant).
+ * Handles IPv4 UDP packets read from the local VPN TUN interface:
+ * - Strictly validates IPv4 totalLength and UDP length headers (never forwards trailing padding).
+ * - Filters UDP:53 DNS queries via [DomainFilterEngine].
+ * - Drops UDP:853 (DoQ/DoT) and UDP:443 (QUIC) traffic to known direct-IP DoH resolvers.
+ * - Never logs domain names to Logcat (Zero-Cloud / Privacy invariant).
  */
 object Ipv4UdpPacketProcessor {
     private const val PROTOCOL_UDP = 17
     private const val DNS_PORT = 53
+    private const val HTTPS_PORT = 443
+    private const val DOT_PORT = 853
 
     fun processPacket(
         packet: ByteArray,
         length: Int,
         filterEngine: DomainFilterEngine,
     ): PacketProcessResult {
-        if (length < 28) {
+        if (length < 28 || length > packet.size) {
             return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
         }
         val version = (packet[0].toInt() ushr 4) and 0x0F
@@ -31,18 +37,47 @@ object Ipv4UdpPacketProcessor {
         if (ihl < 20 || length < ihl + 8) {
             return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
         }
+        val ipTotalLen = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
+        if (ipTotalLen < ihl + 8 || ipTotalLen > length) {
+            return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
+        }
         val protocol = packet[9].toInt() and 0xFF
         if (protocol != PROTOCOL_UDP) {
             return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
         }
 
         val dstPort = ((packet[ihl + 2].toInt() and 0xFF) shl 8) or (packet[ihl + 3].toInt() and 0xFF)
+        val udpLen = ((packet[ihl + 4].toInt() and 0xFF) shl 8) or (packet[ihl + 5].toInt() and 0xFF)
+        if (udpLen < 8 || ihl + udpLen > ipTotalLen) {
+            return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
+        }
+
+        // Block DNS-over-QUIC (853) and QUIC DoH to direct resolver IPs (443)
+        if (filterEngine.blockDohResolvers) {
+            if (dstPort == DOT_PORT) {
+                return PacketProcessResult(
+                    responsePacket = null,
+                    decision = FilterDecision.BlockDoHBypass,
+                    shouldForwardToUpstream = false,
+                    dropPacket = true,
+                )
+            }
+            if (dstPort == HTTPS_PORT && filterEngine.isDirectDohIp(formatIpv4(packet, 16))) {
+                return PacketProcessResult(
+                    responsePacket = null,
+                    decision = FilterDecision.BlockDoHBypass,
+                    shouldForwardToUpstream = false,
+                    dropPacket = true,
+                )
+            }
+        }
+
         if (dstPort != DNS_PORT) {
             return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
         }
 
         val dnsOffset = ihl + 8
-        val dnsLength = length - dnsOffset
+        val dnsLength = udpLen - 8
         val question = DnsPacketCodec.parseQuestion(packet, dnsOffset, dnsLength)
             ?: return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
 
@@ -74,6 +109,12 @@ object Ipv4UdpPacketProcessor {
             }
         }
     }
+
+    fun formatIpv4(packet: ByteArray, offset: Int): String =
+        "${packet[offset].toInt() and 0xFF}." +
+            "${packet[offset + 1].toInt() and 0xFF}." +
+            "${packet[offset + 2].toInt() and 0xFF}." +
+            "${packet[offset + 3].toInt() and 0xFF}"
 
     fun buildUdpResponsePacket(
         requestPacket: ByteArray,
@@ -120,7 +161,7 @@ object Ipv4UdpPacketProcessor {
         return response
     }
 
-    private fun computeIpv4Checksum(header: ByteArray, offset: Int, length: Int): Int {
+    internal fun computeIpv4Checksum(header: ByteArray, offset: Int, length: Int): Int {
         var sum = 0
         var i = offset
         while (i < offset + length) {

@@ -106,6 +106,104 @@ class NetworkShieldEngineTest {
         assertTrue("Expected < 15ms per DNS query, got ${avgMsPerQuery}ms", avgMsPerQuery < 15.0)
     }
 
+    @Test
+    fun `enforces SafeSearch for regional Google domains, youtu_be, and caches dynamic CNAME resolution`() {
+        var lookupCalls = 0
+        val dynamicIp = byteArrayOf(198.toByte(), 51, 100, 42)
+        val resolver = CachingSafeSearchIpResolver { host ->
+            lookupCalls++
+            if (host == "strict.bing.com") dynamicIp else null
+        }
+        val engine = DomainFilterEngine(safeSearchIpResolver = resolver)
+
+        for (regional in listOf("google.com.sa", "www.google.com.eg", "google.ae", "www.google.co.uk", "google.de")) {
+            val d = engine.evaluate(regional)
+            assertTrue("Expected SafeSearch for $regional, got $d", d is FilterDecision.EnforceSafeSearch)
+            assertEquals("forcesafesearch.google.com", (d as FilterDecision.EnforceSafeSearch).targetHost)
+        }
+
+        val shortYt = engine.evaluate("youtu.be")
+        assertTrue(shortYt is FilterDecision.EnforceSafeSearch)
+        assertEquals("restrict.youtube.com", (shortYt as FilterDecision.EnforceSafeSearch).targetHost)
+
+        val bing1 = engine.evaluate("bing.com") as FilterDecision.EnforceSafeSearch
+        val bing2 = engine.evaluate("www.bing.com") as FilterDecision.EnforceSafeSearch
+        assertTrue(bing1.ipv4Address.contentEquals(dynamicIp))
+        assertTrue(bing2.ipv4Address.contentEquals(dynamicIp))
+        assertEquals(1, lookupCalls - 6) // strict.bing.com cached after first lookup
+    }
+
+    @Test
+    fun `blocks DoT 853, direct-IP DoH 443, and TLS SNI prohibited domains with valid TCP RST`() {
+        val engine = DomainFilterEngine()
+
+        // 1. UDP:853 (DoQ/DoT) dropped
+        val udpDot = wrapInIpv4Udp(ByteArray(16), dstPort = 853)
+        val udpDotRes = Ipv4UdpPacketProcessor.processPacket(udpDot, udpDot.size, engine)
+        assertEquals(FilterDecision.BlockDoHBypass, udpDotRes.decision)
+        assertTrue(udpDotRes.dropPacket)
+
+        // 2. UDP:443 to 1.1.1.1 (QUIC DoH bypass) dropped
+        val udpDohIp = wrapInIpv4Udp(ByteArray(16), dstIp = byteArrayOf(1, 1, 1, 1), dstPort = 443)
+        val udpDohRes = Ipv4UdpPacketProcessor.processPacket(udpDohIp, udpDohIp.size, engine)
+        assertEquals(FilterDecision.BlockDoHBypass, udpDohRes.decision)
+        assertTrue(udpDohRes.dropPacket)
+
+        // 3. TCP:853 (DoT) blocked with RST+ACK
+        val tcpDot = Ipv4TcpSniInspector.buildTcpSegment(
+            srcIp = byteArrayOf(10, 120, 0, 1),
+            dstIp = byteArrayOf(9, 9, 9, 9),
+            srcPort = 54000,
+            dstPort = 853,
+            seqNum = 100L,
+            ackNum = 0L,
+            flags = Ipv4TcpSniInspector.TCP_FLAG_SYN,
+            payload = ByteArray(0),
+        )
+        val tcpDotRes = Ipv4TcpSniInspector.inspectPacket(tcpDot, tcpDot.size, engine)
+        assertTrue(tcpDotRes.shouldBlock)
+        assertEquals(FilterDecision.BlockDoHBypass, tcpDotRes.decision)
+        assertNotNull(tcpDotRes.rstPacket)
+        val rstFlags = tcpDotRes.rstPacket!![20 + 13].toInt() and 0xFF
+        assertTrue((rstFlags and Ipv4TcpSniInspector.TCP_FLAG_RST) != 0)
+
+        // 4. TCP:443 TLS ClientHello with prohibited SNI -> blocked with RST+ACK
+        val clientHello = buildTlsClientHello("hisn-blocked-test.invalid")
+        val tcpSni = Ipv4TcpSniInspector.buildTcpSegment(
+            srcIp = byteArrayOf(10, 120, 0, 1),
+            dstIp = byteArrayOf(93, 184.toByte(), 216.toByte(), 34),
+            srcPort = 54001,
+            dstPort = 443,
+            seqNum = 500L,
+            ackNum = 1000L,
+            flags = Ipv4TcpSniInspector.TCP_FLAG_PSH or Ipv4TcpSniInspector.TCP_FLAG_ACK,
+            payload = clientHello,
+        )
+        val tcpSniRes = Ipv4TcpSniInspector.inspectPacket(tcpSni, tcpSni.size, engine)
+        assertTrue(tcpSniRes.shouldBlock)
+        assertEquals(FilterDecision.BlockProhibited, tcpSniRes.decision)
+        assertNotNull(tcpSniRes.rstPacket)
+    }
+
+    @Test
+    fun `codecs and packet processors safely reject malformed and padded packets without throwing`() {
+        val engine = DomainFilterEngine()
+
+        // Bounds checks on DnsPacketCodec and TlsSniExtractor
+        assertNull(DnsPacketCodec.parseQuestion(ByteArray(10), offset = -1, length = 20))
+        assertNull(DnsPacketCodec.parseQuestion(ByteArray(20), offset = 10, length = 50))
+        assertNull(TlsSniExtractor.extractSni(ByteArray(10), offset = -1, length = 50))
+        assertNull(TlsSniExtractor.extractSni(ByteArray(50), offset = 20, length = 60))
+
+        // Trailing padding beyond IPv4 totalLength / UDP length must NOT leak into dnsQueryPayload
+        val allowedDns = buildDnsQuery(txId = 0x7777, domain = "quran.com", qType = DnsPacketCodec.TYPE_A)
+        val exactPacket = wrapInIpv4Udp(allowedDns)
+        val paddedBuffer = exactPacket + ByteArray(64) { 0xAA.toByte() }
+        val result = Ipv4UdpPacketProcessor.processPacket(paddedBuffer, paddedBuffer.size, engine)
+        assertTrue(result.shouldForwardToUpstream)
+        assertEquals(allowedDns.size, result.dnsQueryPayload?.size)
+    }
+
     private fun buildDnsQuery(txId: Int, domain: String, qType: Int): ByteArray {
         val out = ByteArrayOutputStream()
         out.write((txId ushr 8) and 0xFF); out.write(txId and 0xFF)
@@ -125,7 +223,11 @@ class NetworkShieldEngineTest {
         return out.toByteArray()
     }
 
-    private fun wrapInIpv4Udp(udpPayload: ByteArray): ByteArray {
+    private fun wrapInIpv4Udp(
+        udpPayload: ByteArray,
+        dstIp: ByteArray = byteArrayOf(10, 120, 0, 2),
+        dstPort: Int = 53,
+    ): ByteArray {
         val totalLen = 20 + 8 + udpPayload.size
         val pkt = ByteArray(totalLen)
         pkt[0] = 0x45
@@ -133,12 +235,13 @@ class NetworkShieldEngineTest {
         pkt[3] = (totalLen and 0xFF).toByte()
         pkt[8] = 64
         pkt[9] = 17 // UDP
-        // Src 10.120.0.1 -> Dst 10.120.0.2
+        // Src 10.120.0.1 -> Dst
         pkt[12] = 10; pkt[13] = 120; pkt[14] = 0; pkt[15] = 1
-        pkt[16] = 10; pkt[17] = 120; pkt[18] = 0; pkt[19] = 2
-        // UDP src port 51234 -> dst port 53
+        System.arraycopy(dstIp, 0, pkt, 16, 4)
+        // UDP src port 51234 -> dstPort
         pkt[20] = 0xC8.toByte(); pkt[21] = 0x22
-        pkt[22] = 0x00; pkt[23] = 53
+        pkt[22] = ((dstPort ushr 8) and 0xFF).toByte()
+        pkt[23] = (dstPort and 0xFF).toByte()
         val udpLen = 8 + udpPayload.size
         pkt[24] = ((udpLen ushr 8) and 0xFF).toByte()
         pkt[25] = (udpLen and 0xFF).toByte()
