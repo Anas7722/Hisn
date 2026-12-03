@@ -53,8 +53,10 @@ object EmergencyRescueProtocol {
         val nextElapsed = (state.elapsedSeconds + 1).coerceAtMost(RESCUE_DURATION_SECONDS)
         val nextRemaining = (RESCUE_DURATION_SECONDS - nextElapsed).coerceAtLeast(0)
         val (phase, phaseRemaining) = breathingPhaseAt(nextElapsed)
-        val completed = nextElapsed >= RESCUE_DURATION_SECONDS ||
-            (state.mode == RescueMode.PHYSICAL_40_STEPS && state.stepsCompleted >= state.targetSteps)
+        val completed = when (state.mode) {
+            RescueMode.BREATHING_4_7_8 -> nextElapsed >= RESCUE_DURATION_SECONDS
+            RescueMode.PHYSICAL_40_STEPS -> state.stepsCompleted >= state.targetSteps
+        }
 
         return state.copy(
             elapsedSeconds = nextElapsed,
@@ -67,7 +69,9 @@ object EmergencyRescueProtocol {
 
     fun recordSteps(state: RescueSessionState, deltaSteps: Int): RescueSessionState {
         if (state.isCompleted || deltaSteps <= 0) return state
-        val nextSteps = (state.stepsCompleted + deltaSteps).coerceAtMost(state.targetSteps)
+        val nextSteps = (state.stepsCompleted.toLong() + deltaSteps.toLong())
+            .coerceIn(0L, state.targetSteps.toLong())
+            .toInt()
         val completed = state.mode == RescueMode.PHYSICAL_40_STEPS && nextSteps >= state.targetSteps
         return state.copy(
             stepsCompleted = nextSteps,

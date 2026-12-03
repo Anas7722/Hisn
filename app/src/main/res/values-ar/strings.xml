@@ -31,8 +31,8 @@
     <string name="spike_apply_button">تفعيل سياسات الحصن الكاملة</string>
     <string name="spike_refresh_button">تحديث الحالة</string>
     <string name="spike_applied_feedback">تم تطبيق سياسات الحصن بنجاح.</string>
-    <string name="spike_partial_feedback">تم تطبيق %1$d سياسات، وتعذّر تطبيق %2$d على هذا النظام.</string>
-    <string name="spike_failed_feedback">تعذّر تطبيق السياسات. تحقق من صلاحيات سياسة الجهاز.</string>
+    <string name="spike_partial_feedback">تم تطبيق %1$d سياسات، وتعذّر تطبيق %2$d: %3$s</string>
+    <string name="spike_failed_feedback">تعذّر تطبيق السياسات: %1$s</string>
     <string name="spike_not_owner_feedback">يلزم تفعيل مالك الجهاز أولاً عبر أداة hisn-provisioner.</string>
 
     <!-- Local VPN Network Shield -->
@@ -47,27 +47,30 @@
     <string name="card_grayscale_title">الدرع البصري — الوضع الرمادي الشامل</string>
     <string name="grayscale_subtitle">يعمل بدون إنترنت على أي تطبيق (يوتيوب، تيك توك، المعرض، مشغلات الفيديو)</string>
     <string name="grayscale_status_system">مفعّل على مستوى النظام بالكامل (استهلاك بطارية شبه صفري)</string>
-    <string name="grayscale_status_fallback">مفعّل بوضع التوافق القياسي (ColorMatrix)</string>
+    <string name="grayscale_status_needs_setup">غير مفعّل بعد — افتح إعدادات إمكانية الوصول لتفعيل التدرج الرمادي بالنظام.</string>
     <string name="grayscale_status_off">متوقف</string>
     <string name="grayscale_enable_button">تفعيل الوضع الرمادي</string>
+    <string name="grayscale_open_accessibility_button">فتح إعدادات إمكانية الوصول</string>
     <string name="grayscale_disable_button">إيقاف الوضع الرمادي</string>
 
     <!-- Cooldown Lock -->
     <string name="card_cooldown_title">مؤقت التبريد المحصّن (24–72 ساعة)</string>
     <string name="cooldown_idle_status">لا يوجد طلب إضعاف حماية قيد الانتظار.</string>
     <string name="cooldown_locked_format">قفل التبريد نشط — المتبقي: %1$d ساعة و%2$d دقيقة (ساعة تصاعدية محصنة)</string>
-    <string name="cooldown_tamper_warning">تنبيه: رُصد تلاعب بالساعة أو الإقلاع — القفل مستمر.</string>
-    <string name="cooldown_ready_status">انتهت فترة التبريد — يمكنك تنفيذ الطلب الآن.</string>
+    <string name="cooldown_tamper_warning">تنبيه: رُصد تلاعب بالساعة أو الإقلاع — القفل مستمر ولا يمكن مسحه.</string>
+    <string name="cooldown_ready_status">انتهت فترة التبريد — يمكنك تنفيذ الطلب المعتمد الآن أو إلغاؤه.</string>
+    <string name="cooldown_execute_button">تنفيذ التعديل المعتمد</string>
     <string name="cooldown_start_24h_button">طلب تعديل (تبريد 24 ساعة)</string>
     <string name="cooldown_cancel_button">إلغاء الطلب والبقاء محمياً</string>
 
     <!-- Scheduled Lockdown -->
     <string name="card_lockdown_title">قفل النوافذ المظلمة (23:30 – 05:30)</string>
-    <string name="lockdown_active_now">النافذة المظلمة نشطة الآن — التطبيقات الترفيهية محجوبة مع إبقاء المكالمات والمصحف.</string>
+    <string name="lockdown_active_enforced_format">النافذة المظلمة نشطة الآن — تم تعليق %1$d تطبيقاً ترفيهياً مع إبقاء المكالمات والمصحف.</string>
+    <string name="lockdown_active_advisory">النافذة المظلمة نشطة الآن (وضع التذكير — التعليق الكامل للتطبيقات متاح في الوضع الحصين).</string>
     <string name="lockdown_scheduled_standby">مجدوَل تلقائياً لليل (23:30 – 05:30) مع استثناء التطبيقات الضرورية.</string>
     <string name="lockdown_disabled">غير مفعّل</string>
     <string name="lockdown_toggle_enable">تفعيل قفل الخلوة الليلية</string>
-    <string name="lockdown_toggle_disable">إيقاف الجدولة</string>
+    <string name="lockdown_toggle_disable">إيقاف الجدولة (يخضع للتبريد)</string>
 
     <!-- 90-Second Emergency Rescue -->
     <string name="rescue_banner_title">زر الطوارئ — بروتوكول الإنقاذ الفوري (90 ثانية)</string>
@@ -81,7 +84,9 @@
     <string name="rescue_phase_hold">احبس النفس بلطف (%1$d ث)</string>
     <string name="rescue_phase_exhale">زفير بطيء ومريح (%1$d ث)</string>
     <string name="rescue_steps_progress_format">الخطوات المنجزة: %1$d / %2$d</string>
-    <string name="rescue_add_step_button">سجّل خطوة (+1)</string>
+    <string name="rescue_steps_sensor_active">مستشعر الحركة نشط — تحرّك الآن ليُحتسب كل خطوة تلقائياً.</string>
+    <string name="rescue_add_step_button">سجّل خطوة (+1) — بديل عدم توفر المستشعر</string>
+    <string name="rescue_locked_until_complete">أكمل البروتوكول أولاً لكسر الموجة بأمان.</string>
     <string name="rescue_completed_message">أحسنت! تجاوزت موجة الدوبامين بنجاح وثبات.</string>
     <string name="rescue_close_button">العودة إلى حِصن</string>
 </resources>

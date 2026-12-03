@@ -128,4 +128,14 @@ interface FortressPolicyController {
     ): PolicyApplyResult
 
     fun setSystemGrayscale(context: Context, enabled: Boolean): PolicyApplyResult
+
+    /**
+     * Suspends or unsuspends non-essential app packages during Scheduled Dark-Hours Lockdown (FR-05).
+     * Supported only in Fortress Mode when active as Device Owner (API 26-35).
+     */
+    fun setPackagesSuspended(
+        context: Context,
+        packageNames: Collection<String>,
+        suspended: Boolean,
+    ): PolicyApplyResult
 }

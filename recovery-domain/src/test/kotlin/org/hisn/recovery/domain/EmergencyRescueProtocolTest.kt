@@ -47,4 +47,20 @@ class EmergencyRescueProtocolTest {
         assertEquals(40, state.stepsCompleted)
         assertTrue(state.isCompleted)
     }
+
+    @Test
+    fun `recordSteps prevents Int overflow and physical mode does not complete with zero steps`() {
+        var state = EmergencyRescueProtocol.start(RescueMode.PHYSICAL_40_STEPS)
+
+        // 90 seconds elapse with 0 steps -> must NOT falsely complete PHYSICAL_40_STEPS
+        repeat(95) { state = EmergencyRescueProtocol.tickSecond(state) }
+        assertEquals(0, state.remainingSeconds)
+        assertFalse(state.isCompleted)
+
+        // Large deltaSteps (Int.MAX_VALUE) must not overflow to negative
+        state = EmergencyRescueProtocol.recordSteps(state, 10)
+        state = EmergencyRescueProtocol.recordSteps(state, Int.MAX_VALUE)
+        assertEquals(EmergencyRescueProtocol.TARGET_STEPS, state.stepsCompleted)
+        assertTrue(state.isCompleted)
+    }
 }
