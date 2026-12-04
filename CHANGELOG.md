@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### المرحلة 2 — الطبقة السلوكية والإيمانية والرفيق الصامت (Behavioral & Recovery Layer)
+- تشفير قاعدة البيانات المحلية بالكامل في `:core-data` عبر `Room + SQLCipher + EncryptedSharedPreferences (Android Keystore)` المتوافقة مع Android 8.0–15 (`API 26–35`) مع اختبارات Robolectric واختبار أداة حقيقي على الجهاز (`SqlCipherOnDeviceEncryptionTest`) يثبت غياب أي نص صريح أو ترويسة `SQLite` على القرص (#22).
+- تنفيذ مؤشر «نسبة النقاء» المرن `PurityScoreCalculator` (نوافذ 30 و90 يوماً دون تصفير الإنجاز التراكمي عند الزلة — `FR-08`) وخريطة المحفزات المحلية السريعة (<5 ثوانٍ) `TriggerMapEngine` مع توصيات استباقية محلية (`FR-09`) وحفظهما عبر `PurityAndTriggerRepository` (#23).
+- تنفيذ محرك بدائل الدوبامين الشخصية `DopamineAlternativesEngine` (`FR-10`) ومسار ما بعد الزلة «فقه التوبة العملي» `TawbahFlowEngine` (`FR-11`: فصل الذنب عن الهوية، التذكير بركعتي التوبة، وسؤال الثغرة العملية لإغلاقها) مع `DopamineTawbahRepository` (#24).
+- بناء بروتوكول الرفيق الصامت عديم المعرفة `ZeroKnowledgeCompanionProtocol` (`FR-12`, `ADR-006`) بحزم رمزية مشفرة `AES-256-GCM` ثابتة الحجم (69 بايت فقط)، ورمز موافقة من 6 أرقام عبر `CompanionCooldownGate` في `:core-engine`، ومدقق حزم الشبكة `ZeroKnowledgePacketAuditor` واختبار التدقيق الحي عبر مقبس TCP محلي `ZeroKnowledgePacketAuditTest` (#25).
+- ربط كافة ميزات المرحلة 2 بواجهة `Jetpack Compose RTL` عربية/إنجليزية في `:app` (`RecoveryTabScreen`, `TawbahFlowScreen`, `CompanionTabScreen`, ودمج بدائل الدوبامين داخل شاشة الإنقاذ الفوري 90 ثانية) مع تغليف `HisnRecoveryVault` واختبارات الحدود المعمارية (#26).
+- التحقق العملي الحي على محاكي أندرويد (`API 29`) من تشفير `hisn_encrypted.db` على القرص، واجتياز `SqlCipherOnDeviceEncryptionTest` و`ZeroKnowledgePacketAuditTest` وتدفقات الواجهة الحية (#27).
+
 ### المرحلة 1 — النسخة الأولية الصلبة: الدرع ومؤقت التبريد (MVP — The Shield)
 - استكمال كافة سياسات `Fortress Mode` المتوافقة مع Android 8.0–15 (`API 26–35`): إغلاق الوضع الآمن (`DISALLOW_SAFE_BOOT`)، منع الحذف (`setUninstallBlocked`)، فرض `Always-On VPN + Lockdown` (مع بديل `API 26–28`)، منع تعديل الوقت (`DISALLOW_CONFIG_DATE_TIME`)، منع `USB Debugging` والمصادر غير المعروفة وعزل الملفات و`Private Space`، وإضافة كاشف التلاعب `TamperDetector` بإشارات عديمة المعرفة (`Zero-Knowledge`) (#11).
 - تنفيذ محرك مؤقت التبريد الدائم `CooldownLockManager` (24–72 ساعة) المعتمد حصراً على الساعة التصاعدية (`elapsedRealtime` + `BOOT_COUNT`) دون أي ساعة نظام (`No Wall-Clock Locks`) مع حفظ محلي ومقاومة تقديم الساعة وإعادة التشغيل والعمل بدون إنترنت (#12).
