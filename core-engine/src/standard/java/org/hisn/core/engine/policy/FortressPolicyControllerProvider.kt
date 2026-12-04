@@ -30,4 +30,10 @@ internal class StandardPolicyController : FortressPolicyController {
 
     override fun setSystemGrayscale(context: Context, enabled: Boolean): PolicyApplyResult =
         PolicyApplyResult.NotSupportedInStandardFlavor
+
+    override fun setPackagesSuspended(
+        context: Context,
+        packageNames: Collection<String>,
+        suspended: Boolean,
+    ): PolicyApplyResult = PolicyApplyResult.NotSupportedInStandardFlavor
 }

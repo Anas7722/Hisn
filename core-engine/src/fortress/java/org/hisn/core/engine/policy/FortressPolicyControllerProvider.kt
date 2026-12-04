@@ -315,6 +315,34 @@ internal class DeviceOwnerPolicyController(
             }
         }
 
+    override fun setPackagesSuspended(
+        context: Context,
+        packageNames: Collection<String>,
+        suspended: Boolean,
+    ): PolicyApplyResult = withDeviceOwner(context) { appContext, dpm ->
+        val filtered = packageNames.filter { it.isNotBlank() && it != appContext.packageName }.distinct()
+        if (filtered.isEmpty()) {
+            return@withDeviceOwner PolicyApplyResult.Applied(emptySet())
+        }
+        val admin = HisnDeviceAdminReceiver.componentName(appContext)
+        try {
+            val notSuspended = dpm.setPackagesSuspended(admin, filtered.toTypedArray(), suspended)
+                ?.toSet()
+                .orEmpty()
+            val applied = filtered.filterNot { it in notSuspended }.toSet()
+            val failed = notSuspended.associateWith { "Package could not be suspended/unsuspended by DPM" }
+            buildResult(applied, failed)
+        } catch (ex: SecurityException) {
+            PolicyApplyResult.Failed(ex.message ?: "SecurityException")
+        } catch (ex: IllegalArgumentException) {
+            PolicyApplyResult.Failed(ex.message ?: "IllegalArgumentException")
+        } catch (ex: UnsupportedOperationException) {
+            PolicyApplyResult.Failed(ex.message ?: "UnsupportedOperationException")
+        } catch (ex: IllegalStateException) {
+            PolicyApplyResult.Failed(ex.message ?: "IllegalStateException")
+        }
+    }
+
     private inline fun withDeviceOwner(
         context: Context,
         block: (appContext: Context, dpm: DevicePolicyManager) -> PolicyApplyResult,
