@@ -1,9 +1,12 @@
 package org.hisn.core.engine.vpn
 
+import android.os.SystemClock
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 sealed interface FilterDecision {
     data object Allow : FilterDecision
@@ -32,7 +35,17 @@ fun interface SafeSearchIpResolver {
     fun resolveIpv4(targetHost: String, fallbackIpv4: ByteArray): ByteArray
 }
 
+/**
+ * Non-blocking SafeSearch CNAME IPv4 resolver with monotonic TTL caching.
+ *
+ * - Never blocks the VPN packet loop: returns valid cached IPv4 or [fallbackIpv4] immediately
+ *   and refreshes expired/missing entries asynchronously off-thread.
+ * - Uses monotonic [clockMs] (`SystemClock.elapsedRealtime()`) rather than wall-clock time.
+ */
 class CachingSafeSearchIpResolver(
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val executor: ExecutorService = defaultResolverExecutor,
     private val lookup: (String) -> ByteArray? = { host ->
         runCatching {
             InetAddress.getAllByName(host)
@@ -41,16 +54,56 @@ class CachingSafeSearchIpResolver(
         }.getOrNull()
     },
 ) : SafeSearchIpResolver {
-    private val cache = ConcurrentHashMap<String, ByteArray>()
+
+    private data class CachedEntry(
+        val ipv4: ByteArray,
+        val resolvedAtElapsedMs: Long,
+    )
+
+    private val cache = ConcurrentHashMap<String, CachedEntry>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
     override fun resolveIpv4(targetHost: String, fallbackIpv4: ByteArray): ByteArray {
-        cache[targetHost]?.let { return it }
-        val resolved = lookup(targetHost)
-        if (resolved != null && resolved.size == 4) {
-            cache[targetHost] = resolved
-            return resolved
+        val now = clockMs()
+        val existing = cache[targetHost]
+        if (existing != null && now - existing.resolvedAtElapsedMs < ttlMs) {
+            return existing.ipv4.copyOf()
         }
-        return fallbackIpv4
+
+        triggerAsyncRefresh(targetHost)
+        return existing?.ipv4?.copyOf() ?: fallbackIpv4
+    }
+
+    private fun triggerAsyncRefresh(targetHost: String) {
+        if (!inFlight.add(targetHost)) return
+        val submitted = runCatching {
+            executor.execute {
+                try {
+                    val resolved = lookup(targetHost)
+                    if (resolved != null && resolved.size == 4) {
+                        cache[targetHost] = CachedEntry(
+                            ipv4 = resolved.copyOf(),
+                            resolvedAtElapsedMs = clockMs(),
+                        )
+                    }
+                } finally {
+                    inFlight.remove(targetHost)
+                }
+            }
+        }
+        if (submitted.isFailure) {
+            inFlight.remove(targetHost)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_TTL_MS: Long = 10L * 60L * 1000L
+
+        private val defaultResolverExecutor: ExecutorService by lazy {
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "HisnSafeSearchResolver").apply { isDaemon = true }
+            }
+        }
     }
 }
 
@@ -122,7 +175,7 @@ class DomainFilterEngine(
 
     companion object {
         private val REGIONAL_GOOGLE_REGEX = Regex(
-            """^(www\.)?google\.([a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$""",
+            """^(?:(?:www|m|encrypted)\.)?google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$""",
         )
 
         fun normalizeDomain(input: String): String =

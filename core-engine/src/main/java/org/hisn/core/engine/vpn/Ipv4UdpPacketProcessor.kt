@@ -6,6 +6,7 @@ data class PacketProcessResult(
     val shouldForwardToUpstream: Boolean,
     val dnsQueryPayload: ByteArray? = null,
     val dropPacket: Boolean = false,
+    val shouldRelayNonDnsUdp: Boolean = false,
 )
 
 /**
@@ -72,8 +73,23 @@ object Ipv4UdpPacketProcessor {
             }
         }
 
+        // Drop generic QUIC (UDP:443) so browsers cleanly fall back to TCP:443 for passive TLS SNI inspection.
+        if (dstPort == HTTPS_PORT) {
+            return PacketProcessResult(
+                responsePacket = null,
+                decision = FilterDecision.Allow,
+                shouldForwardToUpstream = false,
+                dropPacket = true,
+            )
+        }
+
         if (dstPort != DNS_PORT) {
-            return PacketProcessResult(null, FilterDecision.Allow, shouldForwardToUpstream = false)
+            return PacketProcessResult(
+                responsePacket = null,
+                decision = FilterDecision.Allow,
+                shouldForwardToUpstream = false,
+                shouldRelayNonDnsUdp = true,
+            )
         }
 
         val dnsOffset = ihl + 8

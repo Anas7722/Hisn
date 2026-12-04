@@ -7,6 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class NetworkShieldEngineTest {
 
@@ -107,30 +111,94 @@ class NetworkShieldEngineTest {
     }
 
     @Test
-    fun `enforces SafeSearch for regional Google domains, youtu_be, and caches dynamic CNAME resolution`() {
-        var lookupCalls = 0
-        val dynamicIp = byteArrayOf(198.toByte(), 51, 100, 42)
-        val resolver = CachingSafeSearchIpResolver { host ->
-            lookupCalls++
-            if (host == "strict.bing.com") dynamicIp else null
+    fun `enforces SafeSearch for regional and mobile Google domains, youtu_be, and non-blocking TTL cache`() {
+        val lookupCalls = AtomicInteger(0)
+        val firstLookupDone = CountDownLatch(1)
+        val refreshedLookupDone = CountDownLatch(1)
+        val dynamicIp1 = byteArrayOf(198.toByte(), 51, 100, 42)
+        val dynamicIp2 = byteArrayOf(198.toByte(), 51, 100, 99)
+        var elapsedNow = 1_000L
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val resolver = CachingSafeSearchIpResolver(
+                ttlMs = 60_000L,
+                clockMs = { elapsedNow },
+                executor = executor,
+            ) { host ->
+                if (host == "strict.bing.com") {
+                    val call = lookupCalls.incrementAndGet()
+                    if (call == 1) {
+                        firstLookupDone.countDown()
+                        dynamicIp1
+                    } else {
+                        refreshedLookupDone.countDown()
+                        dynamicIp2
+                    }
+                } else {
+                    null
+                }
+            }
+            val engine = DomainFilterEngine(safeSearchIpResolver = resolver)
+
+            for (regional in listOf(
+                "google.com.sa",
+                "www.google.com.eg",
+                "m.google.com",
+                "m.google.com.sa",
+                "encrypted.google.com",
+                "google.ae",
+                "www.google.co.uk",
+                "google.de",
+            )) {
+                val d = engine.evaluate(regional)
+                assertTrue("Expected SafeSearch for $regional, got $d", d is FilterDecision.EnforceSafeSearch)
+                assertEquals("forcesafesearch.google.com", (d as FilterDecision.EnforceSafeSearch).targetHost)
+            }
+
+            val shortYt = engine.evaluate("youtu.be")
+            assertTrue(shortYt is FilterDecision.EnforceSafeSearch)
+            assertEquals("restrict.youtube.com", (shortYt as FilterDecision.EnforceSafeSearch).targetHost)
+
+            // Cold cache returns fallback immediately without blocking, while background lookup populates cache.
+            val coldBing = engine.evaluate("bing.com") as FilterDecision.EnforceSafeSearch
+            assertTrue(firstLookupDone.await(2, TimeUnit.SECONDS))
+            // Ensure executor task finished storing into cache
+            executor.submit {}.get(2, TimeUnit.SECONDS)
+
+            val warmBing = engine.evaluate("www.bing.com") as FilterDecision.EnforceSafeSearch
+            assertTrue(warmBing.ipv4Address.contentEquals(dynamicIp1))
+            assertEquals(1, lookupCalls.get())
+
+            // Advance monotonic clock past TTL -> triggers async refresh, then returns new VIP
+            elapsedNow += 61_000L
+            engine.evaluate("bing.com")
+            assertTrue(refreshedLookupDone.await(2, TimeUnit.SECONDS))
+            executor.submit {}.get(2, TimeUnit.SECONDS)
+            val refreshedBing = engine.evaluate("bing.com") as FilterDecision.EnforceSafeSearch
+            assertTrue(refreshedBing.ipv4Address.contentEquals(dynamicIp2))
+            assertEquals(2, lookupCalls.get())
+        } finally {
+            executor.shutdownNow()
         }
-        val engine = DomainFilterEngine(safeSearchIpResolver = resolver)
+    }
 
-        for (regional in listOf("google.com.sa", "www.google.com.eg", "google.ae", "www.google.co.uk", "google.de")) {
-            val d = engine.evaluate(regional)
-            assertTrue("Expected SafeSearch for $regional, got $d", d is FilterDecision.EnforceSafeSearch)
-            assertEquals("forcesafesearch.google.com", (d as FilterDecision.EnforceSafeSearch).targetHost)
-        }
+    @Test
+    fun `drops generic QUIC UDP 443 cleanly and flags allowed non-DNS UDP for NAT relay`() {
+        val engine = DomainFilterEngine()
 
-        val shortYt = engine.evaluate("youtu.be")
-        assertTrue(shortYt is FilterDecision.EnforceSafeSearch)
-        assertEquals("restrict.youtube.com", (shortYt as FilterDecision.EnforceSafeSearch).targetHost)
+        // Generic QUIC (non-DoH IP) dropped silently so browser falls back to TCP:443 SNI inspection
+        val genericQuic = wrapInIpv4Udp(ByteArray(16), dstIp = byteArrayOf(93, 184.toByte(), 216.toByte(), 34), dstPort = 443)
+        val quicRes = Ipv4UdpPacketProcessor.processPacket(genericQuic, genericQuic.size, engine)
+        assertEquals(FilterDecision.Allow, quicRes.decision)
+        assertTrue(quicRes.dropPacket)
+        assertFalse(quicRes.shouldRelayNonDnsUdp)
 
-        val bing1 = engine.evaluate("bing.com") as FilterDecision.EnforceSafeSearch
-        val bing2 = engine.evaluate("www.bing.com") as FilterDecision.EnforceSafeSearch
-        assertTrue(bing1.ipv4Address.contentEquals(dynamicIp))
-        assertTrue(bing2.ipv4Address.contentEquals(dynamicIp))
-        assertEquals(1, lookupCalls - 6) // strict.bing.com cached after first lookup
+        // Regular UDP (e.g. NTP:123 / VoIP) marked for NAT relay
+        val ntpPkt = wrapInIpv4Udp(ByteArray(48), dstIp = byteArrayOf(216.toByte(), 239.toByte(), 35, 0), dstPort = 123)
+        val ntpRes = Ipv4UdpPacketProcessor.processPacket(ntpPkt, ntpPkt.size, engine)
+        assertEquals(FilterDecision.Allow, ntpRes.decision)
+        assertFalse(ntpRes.dropPacket)
+        assertTrue(ntpRes.shouldRelayNonDnsUdp)
     }
 
     @Test

@@ -15,10 +15,6 @@ import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.nio.ByteBuffer
-import java.nio.channels.SocketChannel
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,15 +26,17 @@ import java.util.concurrent.atomic.AtomicReference
  * - Strictly NO HTTPS decryption / NO MITM.
  * - Full-route IPv4 (`0.0.0.0/0`) + IPv6 (`::/0`) capture so `Always-On VPN + Lockdown`
  *   operates cleanly without cutting off allowed traffic or leaking IPv6/DoT/DoH.
- * - Concurrent DNS forwarding with upstream fallback (no Head-of-Line Blocking).
- * - Passive TLS SNI inspection on TCP connections via [Ipv4TcpSniInspector] / [TlsSniExtractor].
+ * - Dedicated concurrent DNS executor strictly isolated from TCP/UDP relays (no thread starvation).
+ * - Non-blocking NIO [Selector] relay ([NioIpv4RelayEngine]) with multi-segment TLS ClientHello
+ *   SNI reassembly, sequence-checked TCP forwarding, and allowed non-DNS UDP NAT.
  * - Zero domain or IP logging to Logcat.
  */
 class HisnVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var workerThread: Thread? = null
-    private var ioExecutor: ExecutorService? = null
+    private var dnsExecutor: ExecutorService? = null
+    private var nioRelay: NioIpv4RelayEngine? = null
     private val running = AtomicBoolean(false)
     private val activeSessionId = AtomicLong(0L)
     private val tunWriteLock = Any()
@@ -52,25 +50,6 @@ class HisnVpnService : VpnService() {
             runCatching { InetAddress.getByName(ip) }.getOrNull()
         }
     }
-
-    private data class TcpFlowKey(
-        val srcIp: String,
-        val srcPort: Int,
-        val dstIp: String,
-        val dstPort: Int,
-    )
-
-    private class TcpRelaySession(
-        val key: TcpFlowKey,
-        val srcIpBytes: ByteArray,
-        val dstIpBytes: ByteArray,
-        val channel: SocketChannel,
-        @Volatile var serverSeq: Long,
-        @Volatile var clientNextSeq: Long,
-        val closed: AtomicBoolean = AtomicBoolean(false),
-    )
-
-    private val tcpSessions = ConcurrentHashMap<TcpFlowKey, TcpRelaySession>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance.set(this)
@@ -160,11 +139,28 @@ class HisnVpnService : VpnService() {
 
         val sessionId = activeSessionId.incrementAndGet()
         tunInterface = established
-        val executor = Executors.newFixedThreadPool(IO_WORKER_THREADS)
-        ioExecutor = executor
+        val output = FileOutputStream(established.fileDescriptor)
+        val executor = Executors.newFixedThreadPool(DNS_WORKER_THREADS) { runnable ->
+            Thread(runnable, "HisnVpnDns").apply { isDaemon = true }
+        }
+        dnsExecutor = executor
+
+        val relay = NioIpv4RelayEngine(
+            filterEngine = filterEngine,
+            protectSocket = { sock -> protect(sock) },
+            protectDatagram = { dgram -> protect(dgram) },
+            writeTunPacket = { pkt ->
+                if (running.get() && activeSessionId.get() == sessionId) {
+                    writeTun(output, pkt)
+                }
+            },
+            onDecision = { decision -> VpnShieldController.recordDecision(decision) },
+        ).apply { start() }
+        nioRelay = relay
+
         VpnShieldController.setRunning(true)
 
-        workerThread = Thread({ runPacketLoop(established, sessionId, executor) }, "HisnVpnLoop").apply {
+        workerThread = Thread({ runPacketLoop(established, output, sessionId, executor, relay) }, "HisnVpnLoop").apply {
             isDaemon = true
             start()
         }
@@ -172,11 +168,12 @@ class HisnVpnService : VpnService() {
 
     private fun runPacketLoop(
         pfd: ParcelFileDescriptor,
+        output: FileOutputStream,
         sessionId: Long,
         executor: ExecutorService,
+        relay: NioIpv4RelayEngine,
     ) {
         val input = FileInputStream(pfd.fileDescriptor)
-        val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(MAX_PACKET_SIZE)
 
         try {
@@ -193,8 +190,8 @@ class HisnVpnService : VpnService() {
                 val protocol = buffer[9].toInt() and 0xFF
 
                 when (protocol) {
-                    PROTOCOL_UDP -> handleIpv4Udp(buffer, length, output, executor, sessionId)
-                    Ipv4TcpSniInspector.PROTOCOL_TCP -> handleIpv4Tcp(buffer, length, output, executor, sessionId)
+                    PROTOCOL_UDP -> handleIpv4Udp(buffer, length, output, executor, relay, sessionId)
+                    Ipv4TcpSniInspector.PROTOCOL_TCP -> relay.submitTcpPacket(buffer, length)
                     else -> Unit
                 }
             }
@@ -212,12 +209,18 @@ class HisnVpnService : VpnService() {
         length: Int,
         output: FileOutputStream,
         executor: ExecutorService,
+        relay: NioIpv4RelayEngine,
         sessionId: Long,
     ) {
         val result = Ipv4UdpPacketProcessor.processPacket(buffer, length, filterEngine)
         VpnShieldController.recordDecision(result.decision)
 
         if (result.dropPacket) return
+
+        if (result.shouldRelayNonDnsUdp) {
+            relay.submitUdpPacket(buffer, length)
+            return
+        }
 
         if (result.responsePacket != null) {
             writeTun(output, result.responsePacket)
@@ -228,7 +231,7 @@ class HisnVpnService : VpnService() {
             val requestCopy = buffer.copyOf(length)
             val requestIhl = (requestCopy[0].toInt() and 0x0F) * 4
             val dnsQuery = result.dnsQueryPayload
-            // Concurrent DNS forwarding prevents a single slow/lost query from blocking all DNS.
+            // Dedicated DNS executor ensures slow upstream queries never stall TCP/UDP relays or vice versa.
             runCatching {
                 executor.execute {
                     if (!running.get() || activeSessionId.get() != sessionId) return@execute
@@ -242,221 +245,6 @@ class HisnVpnService : VpnService() {
                         writeTun(output, ipResponse)
                     }
                 }
-            }
-        }
-    }
-
-    private fun handleIpv4Tcp(
-        buffer: ByteArray,
-        length: Int,
-        output: FileOutputStream,
-        executor: ExecutorService,
-        sessionId: Long,
-    ) {
-        // Passive SNI + DoT (853) + direct-IP DoH (443) inspection — zero HTTPS decryption.
-        val inspection = Ipv4TcpSniInspector.inspectPacket(buffer, length, filterEngine)
-        if (inspection.shouldBlock) {
-            VpnShieldController.recordDecision(inspection.decision)
-            inspection.rstPacket?.let { writeTun(output, it) }
-            closeTcpSessionForPacket(buffer, length)
-            return
-        }
-
-        val ihl = (buffer[0].toInt() and 0x0F) * 4
-        if (ihl < 20 || length < ihl + 20) return
-        val ipTotalLen = ((buffer[2].toInt() and 0xFF) shl 8) or (buffer[3].toInt() and 0xFF)
-        if (ipTotalLen < ihl + 20 || ipTotalLen > length) return
-        val tcpHeaderLen = ((buffer[ihl + 12].toInt() ushr 4) and 0x0F) * 4
-        if (tcpHeaderLen < 20 || ihl + tcpHeaderLen > ipTotalLen) return
-
-        val srcIp = Ipv4UdpPacketProcessor.formatIpv4(buffer, 12)
-        val dstIp = Ipv4UdpPacketProcessor.formatIpv4(buffer, 16)
-        val srcPort = ((buffer[ihl].toInt() and 0xFF) shl 8) or (buffer[ihl + 1].toInt() and 0xFF)
-        val dstPort = ((buffer[ihl + 2].toInt() and 0xFF) shl 8) or (buffer[ihl + 3].toInt() and 0xFF)
-        val flags = buffer[ihl + 13].toInt() and 0xFF
-        val seqNum = Ipv4TcpSniInspector.readUint32(buffer, ihl + 4)
-        val key = TcpFlowKey(srcIp, srcPort, dstIp, dstPort)
-
-        val isSyn = (flags and Ipv4TcpSniInspector.TCP_FLAG_SYN) != 0 &&
-            (flags and Ipv4TcpSniInspector.TCP_FLAG_ACK) == 0
-        val isRst = (flags and Ipv4TcpSniInspector.TCP_FLAG_RST) != 0
-        val isFin = (flags and Ipv4TcpSniInspector.TCP_FLAG_FIN) != 0
-
-        if (isRst) {
-            closeTcpSession(key)
-            return
-        }
-
-        if (isSyn) {
-            if (tcpSessions.size >= MAX_CONCURRENT_TCP_SESSIONS) return
-            val srcIpBytes = buffer.copyOfRange(12, 16)
-            val dstIpBytes = buffer.copyOfRange(16, 20)
-            runCatching {
-                executor.execute {
-                    if (!running.get() || activeSessionId.get() != sessionId) return@execute
-                    openTcpRelaySession(key, srcIpBytes, dstIpBytes, seqNum, output, executor, sessionId)
-                }
-            }
-            return
-        }
-
-        val session = tcpSessions[key] ?: return
-        val payloadOffset = ihl + tcpHeaderLen
-        val payloadLen = ipTotalLen - payloadOffset
-
-        if (payloadLen > 0) {
-            val payload = buffer.copyOfRange(payloadOffset, payloadOffset + payloadLen)
-            session.clientNextSeq = (seqNum + payloadLen.toLong()) and 0xFFFF_FFFFL
-            runCatching {
-                val bb = ByteBuffer.wrap(payload)
-                while (bb.hasRemaining() && !session.closed.get()) {
-                    session.channel.write(bb)
-                }
-                val ackPkt = Ipv4TcpSniInspector.buildTcpSegment(
-                    srcIp = session.dstIpBytes,
-                    dstIp = session.srcIpBytes,
-                    srcPort = key.dstPort,
-                    dstPort = key.srcPort,
-                    seqNum = session.serverSeq,
-                    ackNum = session.clientNextSeq,
-                    flags = Ipv4TcpSniInspector.TCP_FLAG_ACK,
-                    payload = ByteArray(0),
-                )
-                writeTun(output, ackPkt)
-            }.onFailure {
-                closeTcpSession(key)
-            }
-        }
-
-        if (isFin) {
-            session.clientNextSeq = (session.clientNextSeq + 1L) and 0xFFFF_FFFFL
-            val finAck = Ipv4TcpSniInspector.buildTcpSegment(
-                srcIp = session.dstIpBytes,
-                dstIp = session.srcIpBytes,
-                srcPort = key.dstPort,
-                dstPort = key.srcPort,
-                seqNum = session.serverSeq,
-                ackNum = session.clientNextSeq,
-                flags = Ipv4TcpSniInspector.TCP_FLAG_FIN or Ipv4TcpSniInspector.TCP_FLAG_ACK,
-                payload = ByteArray(0),
-            )
-            writeTun(output, finAck)
-            closeTcpSession(key)
-        }
-    }
-
-    private fun openTcpRelaySession(
-        key: TcpFlowKey,
-        srcIpBytes: ByteArray,
-        dstIpBytes: ByteArray,
-        clientSynSeq: Long,
-        output: FileOutputStream,
-        executor: ExecutorService,
-        sessionId: Long,
-    ) {
-        val channel = try {
-            SocketChannel.open().apply {
-                configureBlocking(true)
-                if (!protect(socket())) {
-                    close()
-                    return
-                }
-                socket().connect(InetSocketAddress(InetAddress.getByAddress(dstIpBytes), key.dstPort), TCP_CONNECT_TIMEOUT_MS)
-            }
-        } catch (_: Exception) {
-            return
-        }
-
-        val initialServerSeq = 1_000_000L + (System.nanoTime() and 0x0FFF_FFFFL)
-        val session = TcpRelaySession(
-            key = key,
-            srcIpBytes = srcIpBytes,
-            dstIpBytes = dstIpBytes,
-            channel = channel,
-            serverSeq = (initialServerSeq + 1L) and 0xFFFF_FFFFL,
-            clientNextSeq = (clientSynSeq + 1L) and 0xFFFF_FFFFL,
-        )
-        tcpSessions.put(key, session)?.let { previous ->
-            if (previous.closed.compareAndSet(false, true)) {
-                runCatching { previous.channel.close() }
-            }
-        }
-
-        val synAck = Ipv4TcpSniInspector.buildTcpSegment(
-            srcIp = dstIpBytes,
-            dstIp = srcIpBytes,
-            srcPort = key.dstPort,
-            dstPort = key.srcPort,
-            seqNum = initialServerSeq,
-            ackNum = session.clientNextSeq,
-            flags = Ipv4TcpSniInspector.TCP_FLAG_SYN or Ipv4TcpSniInspector.TCP_FLAG_ACK,
-            payload = ByteArray(0),
-        )
-        writeTun(output, synAck)
-
-        runCatching {
-            executor.execute {
-                val readBuf = ByteBuffer.allocate(TCP_READ_CHUNK_SIZE)
-                try {
-                    while (running.get() && activeSessionId.get() == sessionId && !session.closed.get()) {
-                        readBuf.clear()
-                        val read = channel.read(readBuf)
-                        if (read <= 0) break
-                        val data = ByteArray(read)
-                        readBuf.flip()
-                        readBuf.get(data)
-                        val dataPkt = Ipv4TcpSniInspector.buildTcpSegment(
-                            srcIp = dstIpBytes,
-                            dstIp = srcIpBytes,
-                            srcPort = key.dstPort,
-                            dstPort = key.srcPort,
-                            seqNum = session.serverSeq,
-                            ackNum = session.clientNextSeq,
-                            flags = Ipv4TcpSniInspector.TCP_FLAG_PSH or Ipv4TcpSniInspector.TCP_FLAG_ACK,
-                            payload = data,
-                        )
-                        session.serverSeq = (session.serverSeq + read.toLong()) and 0xFFFF_FFFFL
-                        writeTun(output, dataPkt)
-                    }
-                } catch (_: Exception) {
-                    // Remote peer closed or socket terminated.
-                } finally {
-                    if (running.get() && activeSessionId.get() == sessionId && !session.closed.get()) {
-                        val finPkt = Ipv4TcpSniInspector.buildTcpSegment(
-                            srcIp = dstIpBytes,
-                            dstIp = srcIpBytes,
-                            srcPort = key.dstPort,
-                            dstPort = key.srcPort,
-                            seqNum = session.serverSeq,
-                            ackNum = session.clientNextSeq,
-                            flags = Ipv4TcpSniInspector.TCP_FLAG_FIN or Ipv4TcpSniInspector.TCP_FLAG_ACK,
-                            payload = ByteArray(0),
-                        )
-                        writeTun(output, finPkt)
-                    }
-                    closeTcpSession(key)
-                }
-            }
-        }
-    }
-
-    private fun closeTcpSessionForPacket(buffer: ByteArray, length: Int) {
-        if (length < 40) return
-        val ihl = (buffer[0].toInt() and 0x0F) * 4
-        if (ihl < 20 || length < ihl + 4) return
-        val key = TcpFlowKey(
-            srcIp = Ipv4UdpPacketProcessor.formatIpv4(buffer, 12),
-            srcPort = ((buffer[ihl].toInt() and 0xFF) shl 8) or (buffer[ihl + 1].toInt() and 0xFF),
-            dstIp = Ipv4UdpPacketProcessor.formatIpv4(buffer, 16),
-            dstPort = ((buffer[ihl + 2].toInt() and 0xFF) shl 8) or (buffer[ihl + 3].toInt() and 0xFF),
-        )
-        closeTcpSession(key)
-    }
-
-    private fun closeTcpSession(key: TcpFlowKey) {
-        tcpSessions.remove(key)?.let { session ->
-            if (session.closed.compareAndSet(false, true)) {
-                runCatching { session.channel.close() }
             }
         }
     }
@@ -494,16 +282,12 @@ class HisnVpnService : VpnService() {
     internal fun stopVpn() {
         running.set(false)
         activeSessionId.incrementAndGet()
-        tcpSessions.values.forEach { session ->
-            if (session.closed.compareAndSet(false, true)) {
-                runCatching { session.channel.close() }
-            }
-        }
-        tcpSessions.clear()
+        nioRelay?.close()
+        nioRelay = null
         runCatching { tunInterface?.close() }
         tunInterface = null
-        ioExecutor?.shutdownNow()
-        ioExecutor = null
+        dnsExecutor?.shutdownNow()
+        dnsExecutor = null
         workerThread?.interrupt()
         workerThread = null
         VpnShieldController.setRunning(false)
@@ -530,11 +314,8 @@ class HisnVpnService : VpnService() {
         private const val PROTOCOL_UDP = 17
         private const val DNS_PORT = 53
         private const val UPSTREAM_TIMEOUT_MS = 1000
-        private const val TCP_CONNECT_TIMEOUT_MS = 3000
-        private const val TCP_READ_CHUNK_SIZE = 1360
         private const val MAX_PACKET_SIZE = 4096
         private const val DNS_RESPONSE_BUFFER_SIZE = 1500
-        private const val IO_WORKER_THREADS = 8
-        private const val MAX_CONCURRENT_TCP_SESSIONS = 128
+        private const val DNS_WORKER_THREADS = 4
     }
 }
