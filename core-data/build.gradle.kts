@@ -31,6 +31,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":recovery-domain"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.androidx.room.runtime)
