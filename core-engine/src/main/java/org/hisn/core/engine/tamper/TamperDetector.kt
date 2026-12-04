@@ -82,11 +82,29 @@ class TamperStateStore(
         }
     }
 
+    @Synchronized
+    fun getUnacknowledgedBootGaps(): Int =
+        prefs.getInt(KEY_UNACKNOWLEDGED_BOOT_GAPS, 0).coerceAtLeast(0)
+
+    @Synchronized
+    fun addUnacknowledgedBootGaps(delta: Int) {
+        if (delta <= 0) return
+        val current = getUnacknowledgedBootGaps()
+        val updated = if (current > Int.MAX_VALUE - delta) Int.MAX_VALUE else current + delta
+        prefs.edit().putInt(KEY_UNACKNOWLEDGED_BOOT_GAPS, updated).commit()
+    }
+
+    @Synchronized
+    fun acknowledgeBootGaps() {
+        prefs.edit().putInt(KEY_UNACKNOWLEDGED_BOOT_GAPS, 0).commit()
+    }
+
     companion object {
         const val DEFAULT_PREFS_NAME = "hisn_tamper_state_store"
         private const val KEY_LAST_BOOT_COUNT = "last_boot_count"
         private const val KEY_VPN_EXPECTED_ACTIVE = "vpn_expected_active"
         private const val KEY_DEVICE_OWNER_EVER_ACTIVE = "device_owner_ever_active"
+        private const val KEY_UNACKNOWLEDGED_BOOT_GAPS = "unacknowledged_boot_gaps"
     }
 }
 
@@ -106,6 +124,7 @@ object TamperDetector {
         deviceOwnerExpectedActive: Boolean = false,
         safeModeCheckFailed: Boolean = false,
         bootCountAvailable: Boolean = true,
+        persistedUnacknowledgedBootGaps: Int = 0,
     ): TamperReport {
         val events = linkedSetOf<TamperEventType>()
 
@@ -140,17 +159,20 @@ object TamperDetector {
             }
         }
 
-        var missedGaps = 0
+        var missedGaps = persistedUnacknowledgedBootGaps.coerceAtLeast(0)
         if (bootCountAvailable && lastRecordedBootCount != null) {
             when {
                 currentBootCount < lastRecordedBootCount -> {
                     events += TamperEventType.BOOT_COUNT_REGRESSION
                 }
                 currentBootCount > lastRecordedBootCount + 1 -> {
-                    missedGaps = currentBootCount - lastRecordedBootCount - 1
-                    events += TamperEventType.UNPROTECTED_BOOT_GAP
+                    val newGaps = currentBootCount - lastRecordedBootCount - 1
+                    missedGaps = if (missedGaps > Int.MAX_VALUE - newGaps) Int.MAX_VALUE else missedGaps + newGaps
                 }
             }
+        }
+        if (missedGaps > 0) {
+            events += TamperEventType.UNPROTECTED_BOOT_GAP
         }
 
         if (vpnExpectedActive && !vpnCurrentlyActive) {
@@ -188,6 +210,7 @@ object TamperDetector {
         val effectiveLastBootCount = lastRecordedBootCount ?: stateStore.getLastRecordedBootCount()
         val effectiveVpnExpected = vpnExpectedActive ?: stateStore.isVpnExpectedActive()
         val effectiveOwnerExpected = deviceOwnerExpectedActive ?: stateStore.wasDeviceOwnerEverActive()
+        val persistedGaps = stateStore.getUnacknowledgedBootGaps()
 
         val report = evaluate(
             policyStatus = policyStatus,
@@ -199,13 +222,27 @@ object TamperDetector {
             deviceOwnerExpectedActive = effectiveOwnerExpected,
             safeModeCheckFailed = safeModeFailed,
             bootCountAvailable = snapshot.bootCountAvailable,
+            persistedUnacknowledgedBootGaps = persistedGaps,
         )
 
-        // Persist the observed boot count only when it did not regress, so regression evidence is not erased.
-        if (snapshot.bootCountAvailable &&
-            (effectiveLastBootCount == null || snapshot.bootCount >= effectiveLastBootCount)
-        ) {
-            stateStore.recordBootCount(snapshot.bootCount)
+        // Persist newly observed boot gaps before advancing lastRecordedBootCount so evidence
+        // is never erased across subsequent inspections, while avoiding double-counting.
+        if (snapshot.bootCountAvailable) {
+            when {
+                effectiveLastBootCount == null -> stateStore.recordBootCount(snapshot.bootCount)
+                snapshot.bootCount > effectiveLastBootCount + 1 -> {
+                    if (lastRecordedBootCount == null) {
+                        stateStore.addUnacknowledgedBootGaps(snapshot.bootCount - effectiveLastBootCount - 1)
+                        stateStore.recordBootCount(snapshot.bootCount)
+                    }
+                }
+                snapshot.bootCount >= effectiveLastBootCount -> {
+                    if (lastRecordedBootCount == null) {
+                        stateStore.recordBootCount(snapshot.bootCount)
+                    }
+                }
+                // Regression (snapshot.bootCount < effectiveLastBootCount): do NOT overwrite baseline.
+            }
         }
 
         return report

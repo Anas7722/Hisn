@@ -50,18 +50,77 @@ class TamperDetectorAndroidTest {
         // Unmonitored boot gap (e.g. Safe Mode boot skipped boot 12, now at boot 13)
         Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 13)
         receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
-        // Receiver must preserve previous count (11) so TamperDetector reports UNPROTECTED_BOOT_GAP
-        assertEquals(11, store.getLastRecordedBootCount())
+        assertEquals(13, store.getLastRecordedBootCount())
+        assertEquals(1, store.getUnacknowledgedBootGaps())
 
-        val report = TamperDetector.inspectDevice(
+        val firstReport = TamperDetector.inspectDevice(
             context = context,
             policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
             vpnCurrentlyActive = false,
             stateStore = store,
         )
-        assertTrue(report.isTampered)
-        assertEquals(1, report.missedBootGaps)
-        assertTrue(TamperEventType.UNPROTECTED_BOOT_GAP in report.events)
+        assertTrue(firstReport.isTampered)
+        assertEquals(1, firstReport.missedBootGaps)
+        assertTrue(TamperEventType.UNPROTECTED_BOOT_GAP in firstReport.events)
+
+        // Subsequent inspection MUST STILL report UNPROTECTED_BOOT_GAP (must not erase evidence!)
+        val secondReport = TamperDetector.inspectDevice(
+            context = context,
+            policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
+            vpnCurrentlyActive = false,
+            stateStore = store,
+        )
+        assertTrue(secondReport.isTampered)
+        assertEquals(1, secondReport.missedBootGaps)
+        assertTrue(TamperEventType.UNPROTECTED_BOOT_GAP in secondReport.events)
+
+        // Only explicit acknowledgment clears the gap alert
+        store.acknowledgeBootGaps()
+        val afterAck = TamperDetector.inspectDevice(
+            context = context,
+            policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
+            vpnCurrentlyActive = false,
+            stateStore = store,
+        )
+        assertFalse(afterAck.isTampered)
+        assertEquals(0, afterAck.missedBootGaps)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `inspectDevice preserves UNPROTECTED_BOOT_GAP across repeated calls even without receiver`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = TamperStateStore(context, prefsName = "tamper_gap_direct_test")
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 5)
+        assertFalse(
+            TamperDetector.inspectDevice(
+                context = context,
+                policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
+                vpnCurrentlyActive = false,
+                stateStore = store,
+            ).isTampered,
+        )
+
+        // Jump directly to boot 8 (2 missed boots: 6 and 7)
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 8)
+        val first = TamperDetector.inspectDevice(
+            context = context,
+            policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
+            vpnCurrentlyActive = false,
+            stateStore = store,
+        )
+        assertEquals(2, first.missedBootGaps)
+        assertTrue(TamperEventType.UNPROTECTED_BOOT_GAP in first.events)
+
+        // Second call must NOT double-count (must stay 2, not 4) and must NOT reset to 0!
+        val second = TamperDetector.inspectDevice(
+            context = context,
+            policyStatus = cleanHardenedStatus(Build.VERSION.SDK_INT),
+            vpnCurrentlyActive = false,
+            stateStore = store,
+        )
+        assertEquals(2, second.missedBootGaps)
+        assertTrue(TamperEventType.UNPROTECTED_BOOT_GAP in second.events)
     }
 
     @Test

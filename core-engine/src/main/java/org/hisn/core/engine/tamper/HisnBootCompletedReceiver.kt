@@ -22,10 +22,16 @@ class HisnBootCompletedReceiver : BroadcastReceiver() {
 
         val store = TamperStateStore(context)
         val previous = store.getLastRecordedBootCount()
-        // Advance recorded boot count only on consecutive or initial boots; preserve gap/regression
-        // evidence if a boot was skipped (e.g. Safe Mode) or regressed so TamperDetector reports it.
-        if (previous == null || snapshot.bootCount == previous + 1 || snapshot.bootCount == previous) {
-            store.recordBootCount(snapshot.bootCount)
+        when {
+            previous == null -> store.recordBootCount(snapshot.bootCount)
+            snapshot.bootCount > previous + 1 -> {
+                // Record the missed boot gap explicitly before advancing boot count so evidence persists
+                // across subsequent inspections without double-counting.
+                store.addUnacknowledgedBootGaps(snapshot.bootCount - previous - 1)
+                store.recordBootCount(snapshot.bootCount)
+            }
+            snapshot.bootCount >= previous -> store.recordBootCount(snapshot.bootCount)
+            // Regression (snapshot.bootCount < previous): preserve previous baseline so TamperDetector reports it.
         }
     }
 }

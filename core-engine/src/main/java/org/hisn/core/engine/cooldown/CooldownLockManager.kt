@@ -2,6 +2,7 @@ package org.hisn.core.engine.cooldown
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import org.hisn.core.engine.AndroidMonotonicClockProvider
 import org.hisn.core.engine.CooldownEvaluator
 import org.hisn.core.engine.MonotonicClockProvider
@@ -203,8 +204,8 @@ class CooldownLockManager(
     private val clockProvider: MonotonicClockProvider,
     private val ntpVerifier: NtpTimeVerifier = OfflineNtpTimeVerifier,
 ) {
+    private val stateLock = Any()
 
-    @Synchronized
     fun requestUnlock(
         action: CooldownProtectedAction,
         durationHours: Int = DEFAULT_COOLDOWN_HOURS,
@@ -213,38 +214,51 @@ class CooldownLockManager(
             "Cooldown duration must be between $MIN_COOLDOWN_HOURS and $MAX_COOLDOWN_HOURS hours"
         }
 
-        val existing = store.load()
-        if (existing != null) {
-            // Never allow shortening or resetting an active cooldown lock to bypass waiting.
-            return inspectStatus()
-        }
+        // Perform network NTP lookup outside stateLock so concurrent callers are never blocked.
+        val ntpNow = fetchNtpUtcSafe()
+        synchronized(stateLock) {
+            val existing = store.load()
+            if (existing != null) {
+                // Never allow shortening or resetting an active cooldown lock to bypass waiting.
+                return inspectStatusLocked(ntpNow)
+            }
 
-        val now = clockProvider.currentSnapshot()
-        val ntpNow = runCatching { ntpVerifier.fetchCurrentNtpUtcMs() }.getOrNull()
-        val requiredMs = durationHours.toLong() * MILLIS_PER_HOUR
-        val record = CooldownLockRecord(
-            action = action,
-            requiredDurationMs = requiredMs,
-            accumulatedBeforeCurrentBootMs = 0L,
-            bootStartElapsedMs = now.elapsedRealtimeMs,
-            startedBootCount = now.bootCount,
-            lastObservedElapsedMs = now.elapsedRealtimeMs,
-            tamperFlagged = false,
-            accumulatedMissedBootGaps = 0,
-            startedNtpUtcMs = ntpNow,
-        )
-        store.save(record)
-        return CooldownLockStatus.Locked(
-            action = action,
-            remainingMillis = requiredMs,
-            requiredDurationMillis = requiredMs,
-            tamperDetected = false,
-            missedBootGaps = 0,
-        )
+            val now = clockProvider.currentSnapshot()
+            val requiredMs = durationHours.toLong() * MILLIS_PER_HOUR
+            val record = CooldownLockRecord(
+                action = action,
+                requiredDurationMs = requiredMs,
+                accumulatedBeforeCurrentBootMs = 0L,
+                bootStartElapsedMs = now.elapsedRealtimeMs,
+                startedBootCount = now.bootCount,
+                lastObservedElapsedMs = now.elapsedRealtimeMs,
+                tamperFlagged = false,
+                accumulatedMissedBootGaps = 0,
+                startedNtpUtcMs = ntpNow,
+            )
+            store.save(record)
+            return CooldownLockStatus.Locked(
+                action = action,
+                remainingMillis = requiredMs,
+                requiredDurationMillis = requiredMs,
+                tamperDetected = false,
+                missedBootGaps = 0,
+            )
+        }
     }
 
-    @Synchronized
     fun inspectStatus(): CooldownLockStatus {
+        val hasPending = synchronized(stateLock) { store.load() != null }
+        if (!hasPending) return CooldownLockStatus.Idle
+
+        // Query SNTP outside stateLock to avoid holding the lock during UDP/DNS I/O.
+        val ntpNow = fetchNtpUtcSafe()
+        return synchronized(stateLock) {
+            inspectStatusLocked(ntpNow)
+        }
+    }
+
+    private fun inspectStatusLocked(ntpNow: Long?): CooldownLockStatus {
         val record = store.load() ?: return CooldownLockStatus.Idle
         val now = clockProvider.currentSnapshot()
 
@@ -277,21 +291,31 @@ class CooldownLockManager(
             startedBootCount = checkpointed.startedBootCount,
         )
 
+        val localClaimedElapsedMs = (checkpointed.requiredDurationMs - evaluation.remainingMillis)
+            .coerceAtLeast(0L)
         val ntpTamper = checkSilentNtpTamper(
             record = checkpointed,
-            localClaimedElapsedMs = (checkpointed.requiredDurationMs - evaluation.remainingMillis)
-                .coerceAtLeast(0L),
+            currentNtp = ntpNow,
+            localClaimedElapsedMs = localClaimedElapsedMs,
         )
 
-        val anyTamper = checkpointed.tamperFlagged ||
+        // If lock started while offline (startedNtpUtcMs == null) and NTP is now reachable,
+        // backfill a conservative NTP baseline so future checks still enforce NTP monotonicity.
+        val withNtpBaseline = if (checkpointed.startedNtpUtcMs == null && ntpNow != null) {
+            checkpointed.copy(startedNtpUtcMs = ntpNow - localClaimedElapsedMs)
+        } else {
+            checkpointed
+        }
+
+        val anyTamper = withNtpBaseline.tamperFlagged ||
             preCheckpointEval.tamperDetected ||
             evaluation.tamperDetected ||
             ntpTamper
 
-        val finalRecord = if (anyTamper && !checkpointed.tamperFlagged) {
-            checkpointed.copy(tamperFlagged = true)
+        val finalRecord = if (anyTamper && !withNtpBaseline.tamperFlagged) {
+            withNtpBaseline.copy(tamperFlagged = true)
         } else {
-            checkpointed
+            withNtpBaseline
         }
         if (finalRecord != record) {
             store.save(finalRecord)
@@ -323,40 +347,50 @@ class CooldownLockManager(
      * However, if tampering was detected on the active lock, refuses to wipe tamper evidence
      * and returns `false` so an attacker cannot erase a tamper flag via cancel + re-request.
      */
-    @Synchronized
-    fun cancelPendingRequest(): Boolean {
-        val existing = store.load() ?: return true
+    fun cancelPendingRequest(): Boolean = synchronized(stateLock) {
+        val existing = store.load() ?: return@synchronized true
         if (existing.tamperFlagged) {
-            return false
+            return@synchronized false
         }
         store.clear()
-        return true
+        true
     }
 
     /**
      * Consumes a completed cooldown lock only if waiting time reached zero without tampering.
      */
-    @Synchronized
     fun consumeReadyUnlock(): CooldownProtectedAction? {
-        val status = inspectStatus()
-        return if (status is CooldownLockStatus.ReadyToApply) {
-            store.clear()
-            status.action
-        } else {
-            null
+        val hasPending = synchronized(stateLock) { store.load() != null }
+        if (!hasPending) return null
+        val ntpNow = fetchNtpUtcSafe()
+        return synchronized(stateLock) {
+            val status = inspectStatusLocked(ntpNow)
+            if (status is CooldownLockStatus.ReadyToApply) {
+                store.clear()
+                status.action
+            } else {
+                null
+            }
         }
+    }
+
+    private fun fetchNtpUtcSafe(): Long? {
+        val isMainThread = runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+        if (isMainThread) return null
+        return runCatching { ntpVerifier.fetchCurrentNtpUtcMs() }.getOrNull()
     }
 
     private fun checkSilentNtpTamper(
         record: CooldownLockRecord,
+        currentNtp: Long?,
         localClaimedElapsedMs: Long,
     ): Boolean {
         val baselineNtp = record.startedNtpUtcMs ?: return false
-        val currentNtp = runCatching { ntpVerifier.fetchCurrentNtpUtcMs() }.getOrNull() ?: return false
-        if (currentNtp < baselineNtp - NTP_DRIFT_TOLERANCE_MS) {
+        val verifiedNtp = currentNtp ?: return false
+        if (verifiedNtp < baselineNtp - NTP_DRIFT_TOLERANCE_MS) {
             return true
         }
-        val ntpElapsedMs = (currentNtp - baselineNtp).coerceAtLeast(0L)
+        val ntpElapsedMs = (verifiedNtp - baselineNtp).coerceAtLeast(0L)
         return localClaimedElapsedMs > ntpElapsedMs + NTP_DRIFT_TOLERANCE_MS
     }
 
@@ -366,8 +400,24 @@ class CooldownLockManager(
         totalMissedBootGaps: Int,
     ): CooldownLockRecord {
         if (!now.bootCountAvailable) {
+            if (now.elapsedRealtimeMs < 0L) {
+                return record.copy(tamperFlagged = true, accumulatedMissedBootGaps = totalMissedBootGaps)
+            }
             return if (now.elapsedRealtimeMs < record.lastObservedElapsedMs) {
-                record.copy(tamperFlagged = true, accumulatedMissedBootGaps = totalMissedBootGaps)
+                // On devices without BOOT_COUNT, elapsedRealtime dropping below lastObservedElapsedMs
+                // indicates a reboot: bank prior boot uptime instead of triggering a false-positive tamper lock.
+                val previousBootContribution =
+                    (record.lastObservedElapsedMs - record.bootStartElapsedMs).coerceAtLeast(0L)
+                val newAccumulated = saturatingAdd(
+                    record.accumulatedBeforeCurrentBootMs,
+                    previousBootContribution,
+                )
+                record.copy(
+                    accumulatedBeforeCurrentBootMs = newAccumulated,
+                    bootStartElapsedMs = 0L,
+                    lastObservedElapsedMs = now.elapsedRealtimeMs,
+                    accumulatedMissedBootGaps = totalMissedBootGaps,
+                )
             } else {
                 record.copy(
                     lastObservedElapsedMs = now.elapsedRealtimeMs,

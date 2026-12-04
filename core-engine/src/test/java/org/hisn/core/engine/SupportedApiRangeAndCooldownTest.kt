@@ -74,9 +74,9 @@ class SupportedApiRangeAndCooldownTest {
     }
 
     @Test
-    fun `unavailable bootCount does not trigger false boot regression`() {
+    fun `unavailable bootCount does not trigger false boot regression or false tamper on reboot`() {
         val lock24hMs = 24L * 60L * 60L * 1000L
-        val eval = CooldownEvaluator.evaluate(
+        val sameBoot = CooldownEvaluator.evaluate(
             requiredDurationMs = lock24hMs,
             accumulatedBeforeCurrentBootMs = 0L,
             bootStartElapsedMs = 10_000L,
@@ -87,8 +87,38 @@ class SupportedApiRangeAndCooldownTest {
             ),
             startedBootCount = 5,
         )
-        assertFalse(eval.tamperDetected)
-        assertEquals(lock24hMs - 10_000L, eval.remainingMillis)
+        assertFalse(sameBoot.tamperDetected)
+        assertEquals(lock24hMs - 10_000L, sameBoot.remainingMillis)
+
+        // Normal reboot resets elapsedRealtimeMs below bootStartElapsedMs: must NOT false-flag tamper
+        val afterReboot = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock24hMs,
+            accumulatedBeforeCurrentBootMs = 60_000L,
+            bootStartElapsedMs = 50_000L,
+            now = MonotonicClockSnapshot(
+                elapsedRealtimeMs = 15_000L,
+                bootCount = 0,
+                bootCountAvailable = false,
+            ),
+            startedBootCount = 5,
+        )
+        assertFalse(afterReboot.tamperDetected)
+        assertEquals(lock24hMs - 75_000L, afterReboot.remainingMillis)
+
+        // Negative elapsedRealtimeMs still fails closed
+        val negativeElapsed = CooldownEvaluator.evaluate(
+            requiredDurationMs = lock24hMs,
+            accumulatedBeforeCurrentBootMs = 0L,
+            bootStartElapsedMs = 10_000L,
+            now = MonotonicClockSnapshot(
+                elapsedRealtimeMs = -1L,
+                bootCount = 0,
+                bootCountAvailable = false,
+            ),
+            startedBootCount = 0,
+        )
+        assertTrue(negativeElapsed.tamperDetected)
+        assertEquals(lock24hMs, negativeElapsed.remainingMillis)
     }
 
     @Test

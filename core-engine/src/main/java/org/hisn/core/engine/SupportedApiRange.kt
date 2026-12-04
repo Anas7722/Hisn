@@ -84,17 +84,22 @@ object CooldownEvaluator {
         require(requiredDurationMs >= 0L) { "requiredDurationMs must be non-negative" }
         val safeAccumulated = accumulatedBeforeCurrentBootMs.coerceAtLeast(0L)
 
-        // If BOOT_COUNT is unreadable on this ROM, never fire a false boot-count regression,
-        // and fail closed if elapsedRealtime regressed below bootStartElapsedMs.
+        // If BOOT_COUNT is unreadable on this ROM, never fire a false boot-count regression.
+        // When elapsedRealtime resets below bootStartElapsedMs, treat it as a normal reboot
+        // (banking prior uptime in CooldownLockManager and verifying via silent NTP when online).
         if (!now.bootCountAvailable) {
-            if (now.elapsedRealtimeMs < bootStartElapsedMs) {
+            if (now.elapsedRealtimeMs < 0L) {
                 return CooldownEvaluation(
                     remainingMillis = requiredDurationMs,
                     tamperDetected = true,
                     missedBootGaps = 0,
                 )
             }
-            val elapsed = (now.elapsedRealtimeMs - bootStartElapsedMs).coerceAtLeast(0L)
+            val elapsed = if (now.elapsedRealtimeMs < bootStartElapsedMs) {
+                now.elapsedRealtimeMs
+            } else {
+                now.elapsedRealtimeMs - bootStartElapsedMs
+            }
             val totalElapsed = saturatingAdd(safeAccumulated, elapsed)
             return CooldownEvaluation(
                 remainingMillis = (requiredDurationMs - totalElapsed).coerceAtLeast(0L),
@@ -141,24 +146,6 @@ object CooldownEvaluator {
             missedBootGaps = missedGaps,
         )
     }
-
-    @Deprecated(
-        message = "Use evaluate() so tamperDetected and missedBootGaps are never silently discarded.",
-        replaceWith = ReplaceWith("evaluate(requiredDurationMs, accumulatedBeforeCurrentBootMs, bootStartElapsedMs, now, startedBootCount)"),
-    )
-    fun remainingMillis(
-        requiredDurationMs: Long,
-        accumulatedBeforeCurrentBootMs: Long,
-        bootStartElapsedMs: Long,
-        now: MonotonicClockSnapshot,
-        startedBootCount: Int,
-    ): Long = evaluate(
-        requiredDurationMs = requiredDurationMs,
-        accumulatedBeforeCurrentBootMs = accumulatedBeforeCurrentBootMs,
-        bootStartElapsedMs = bootStartElapsedMs,
-        now = now,
-        startedBootCount = startedBootCount,
-    ).remainingMillis
 
     private fun saturatingAdd(a: Long, b: Long): Long {
         if (a > Long.MAX_VALUE - b) return Long.MAX_VALUE
