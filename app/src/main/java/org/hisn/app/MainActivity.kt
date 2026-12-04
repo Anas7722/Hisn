@@ -1,11 +1,14 @@
 package org.hisn.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,7 +22,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -47,6 +54,16 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val vpnState by VpnShieldController.state.collectAsState()
 
+            var hasActivityRecognitionPermission by remember {
+                mutableStateOf(isActivityRecognitionGranted())
+            }
+
+            val activityPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                hasActivityRecognitionPermission = granted || isActivityRecognitionGranted()
+            }
+
             val vpnConsentLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult(),
             ) { result ->
@@ -58,6 +75,7 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
+                        hasActivityRecognitionPermission = isActivityRecognitionGranted()
                         viewModel.refreshAllStatuses()
                     }
                 }
@@ -79,13 +97,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Register hardware step sensor automatically when 40-step physical rescue is active (FR-07).
-            DisposableEffect(rescueSession?.mode, rescueSession?.isCompleted, activeStepSensor) {
+            val isStepSensorActive = hasHardwareStepSensor && hasActivityRecognitionPermission
+
+            // Register hardware step sensor ONLY when both sensor and ACTIVITY_RECOGNITION (API 29+) are granted.
+            DisposableEffect(rescueSession?.mode, rescueSession?.isCompleted, activeStepSensor, isStepSensorActive) {
                 val shouldListen = rescueSession != null &&
                     !rescueSession.isCompleted &&
                     rescueSession.mode == RescueMode.PHYSICAL_40_STEPS &&
                     sensorManager != null &&
-                    activeStepSensor != null
+                    activeStepSensor != null &&
+                    isStepSensorActive
 
                 if (!shouldListen) {
                     onDispose { }
@@ -125,8 +146,17 @@ class MainActivity : ComponentActivity() {
                     if (rescueSession != null) {
                         EmergencyRescueScreen(
                             state = rescueSession,
-                            hasHardwareStepSensor = hasHardwareStepSensor,
-                            onSelectMode = { mode -> viewModel.onStartRescue(mode) },
+                            isStepSensorActive = isStepSensorActive,
+                            onSelectMode = { mode ->
+                                if (mode == RescueMode.PHYSICAL_40_STEPS &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                                    hasHardwareStepSensor &&
+                                    !hasActivityRecognitionPermission
+                                ) {
+                                    activityPermissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                                }
+                                viewModel.onSwitchRescueMode(mode)
+                            },
                             onLogFallbackStep = { viewModel.onRecordRescueSteps(1) },
                             onClose = { viewModel.onCloseRescueIfCompleted() },
                         )
@@ -146,6 +176,7 @@ class MainActivity : ComponentActivity() {
                             onCancelCooldown = { viewModel.onCancelCooldown() },
                             onExecuteApprovedCooldown = { viewModel.onExecuteApprovedCooldown() },
                             onToggleLockdown = { viewModel.onToggleLockdown() },
+                            onToggleLockdownApp = { pkg -> viewModel.onToggleLockdownApp(pkg) },
                             onApplyPolicies = { viewModel.onApplyPolicies() },
                             onRefreshStatus = { viewModel.refreshAllStatuses() },
                         )
@@ -153,5 +184,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun isActivityRecognitionGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACTIVITY_RECOGNITION,
+        ) == PackageManager.PERMISSION_GRANTED
     }
 }

@@ -3,6 +3,7 @@ package org.hisn.app
 import android.app.Application
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -13,16 +14,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.hisn.core.data.LocalStorageConfig
 import org.hisn.core.engine.TierCapabilitiesProvider
 import org.hisn.core.engine.cooldown.CooldownLockManager
 import org.hisn.core.engine.cooldown.CooldownLockStatus
 import org.hisn.core.engine.cooldown.CooldownProtectedAction
+import org.hisn.core.engine.cooldown.SntpTimeVerifier
+import org.hisn.core.engine.lockdown.LocalTimeOfDayProvider
+import org.hisn.core.engine.lockdown.LockdownAlarmScheduler
 import org.hisn.core.engine.lockdown.LockdownEnforcementResult
 import org.hisn.core.engine.lockdown.LockdownWindow
 import org.hisn.core.engine.lockdown.LockdownWindowStore
+import org.hisn.core.engine.lockdown.NtpBackedTimeOfDayProvider
 import org.hisn.core.engine.lockdown.ScheduledLockdownEngine
+import org.hisn.core.engine.lockdown.SelectableAppInfo
 import org.hisn.core.engine.policy.FortressPolicyController
 import org.hisn.core.engine.policy.FortressPolicyControllerProvider
 import org.hisn.core.engine.policy.FortressPolicyStatus
@@ -59,8 +67,10 @@ data class ShieldUiState(
     val tamperReport: TamperReport,
     val grayscaleState: GrayscaleShieldState,
     val cooldownStatus: CooldownLockStatus = CooldownLockStatus.Idle,
+    val modificationWindowRemainingMinutes: Int = 0,
     val lockdownWindow: LockdownWindow = LockdownWindow(),
     val lockdownEnforcement: LockdownEnforcementResult = LockdownEnforcementResult(false, 0, false),
+    val selectableApps: List<SelectableAppInfo> = emptyList(),
     val applyFeedback: SpikeFeedback? = null,
     val isApplyingPolicies: Boolean = false,
     val activeRescueSession: RescueSessionState? = null,
@@ -68,10 +78,11 @@ data class ShieldUiState(
 
 /**
  * MVI / StateFlow ViewModel for Hisn's Shield UI (ARCHITECTURE.md §1).
- * - Survives configuration changes / screen rotation without losing rescue timer, cooldown, or feedback.
- * - Serializes refresh vs policy-apply jobs to prevent race conditions.
- * - Strictly gates protection-weakening actions (stop VPN, disable Grayscale, disable Lockdown)
- *   behind [CooldownLockManager].
+ * - Performs zero disk/IPC I/O on the Main Thread during initialization.
+ * - Serializes all protection toggles and policy applications via [actionMutex] to prevent race conditions.
+ * - Strictly gates protection-weakening actions (stop VPN, disable Grayscale, disable Lockdown,
+ *   remove opted-in lockdown apps) behind [CooldownLockManager] unless an approved 15-minute
+ *   monotonic modification window is active.
  */
 class ShieldViewModel(
     application: Application,
@@ -79,12 +90,13 @@ class ShieldViewModel(
     private val cooldownManager: CooldownLockManager = CooldownLockManager.create(application),
     private val tamperStateStore: TamperStateStore = TamperStateStore(application),
     private val lockdownStore: LockdownWindowStore = LockdownWindowStore(application),
-    private val grayscaleEngine: GrayscaleModeEngine = GrayscaleModeEngine(
-        systemBackend = { enabled ->
-            policyController.setSystemGrayscale(application, enabled) is PolicyApplyResult.Applied
-        },
-        systemStateReader = { GrayscaleModeEngine.isSystemDaltonizerMonochromeActive(application) },
+    private val grayscaleEngine: GrayscaleModeEngine = GrayscaleModeEngine.create(
+        context = application,
+        initializeSynchronously = false,
     ),
+    private val lockdownTimeProvider: LocalTimeOfDayProvider = NtpBackedTimeOfDayProvider(SntpTimeVerifier()),
+    private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
+    private val vpnRunningReader: () -> Boolean = { VpnShieldController.state.value.isRunning },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AndroidViewModel(application) {
 
@@ -96,7 +108,14 @@ class ShieldViewModel(
     private val appContext = application.applicationContext
     private val tier = TierCapabilitiesProvider.current()
     private val storage = LocalStorageConfig()
+    private val actionMutex = Mutex()
     private var refreshJob: Job? = null
+
+    @Volatile
+    private var modificationWindowUntilElapsedMs: Long? = null
+
+    @Volatile
+    private var pendingRemovalPackage: String? = null
 
     private val _uiState = MutableStateFlow(
         ShieldUiState(
@@ -116,52 +135,101 @@ class ShieldViewModel(
             ),
             tamperReport = TamperReport(emptySet(), 0, 0, Build.VERSION.SDK_INT),
             grayscaleState = grayscaleEngine.state.value,
-            lockdownWindow = lockdownStore.load(),
         ),
     )
     val uiState: StateFlow<ShieldUiState> = _uiState.asStateFlow()
+
+    init {
+        refreshAllStatuses()
+    }
 
     fun refreshAllStatuses() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val snapshot = withContext(ioDispatcher) {
-                val status = policyController.inspectStatus(appContext)
-                val vpnCurrentlyActive = VpnShieldController.state.value.isRunning
-                val tamper = TamperDetector.inspectDevice(
-                    context = appContext,
-                    policyStatus = status,
-                    vpnCurrentlyActive = vpnCurrentlyActive,
-                    stateStore = tamperStateStore,
-                )
-                val cooldown = cooldownManager.inspectStatus()
-                val window = lockdownStore.load()
-                val enforcement = ScheduledLockdownEngine.enforceNow(
-                    context = appContext,
-                    window = window,
-                    policyController = policyController,
-                )
-                val grayscale = grayscaleEngine.syncWithSystemState()
-                RefreshSnapshot(status, tamper, cooldown, window, enforcement, grayscale)
+                collectSnapshot()
             }
-            _uiState.update {
-                it.copy(
-                    policyStatus = snapshot.policyStatus,
-                    tamperReport = snapshot.tamperReport,
-                    cooldownStatus = snapshot.cooldownStatus,
-                    lockdownWindow = snapshot.lockdownWindow,
-                    lockdownEnforcement = snapshot.lockdownEnforcement,
-                    grayscaleState = snapshot.grayscaleState,
-                )
-            }
+            applySnapshot(snapshot)
         }
+    }
+
+    private fun collectSnapshot(): RefreshSnapshot {
+        val status = policyController.inspectStatus(appContext)
+        val vpnCurrentlyActive = vpnRunningReader()
+        val tamper = TamperDetector.inspectDevice(
+            context = appContext,
+            policyStatus = status,
+            vpnCurrentlyActive = vpnCurrentlyActive,
+            stateStore = tamperStateStore,
+        )
+        val cooldown = cooldownManager.inspectStatus()
+        val window = lockdownStore.load()
+        val enforcement = ScheduledLockdownEngine.enforceNow(
+            context = appContext,
+            window = window,
+            policyController = policyController,
+            store = lockdownStore,
+            timeProvider = lockdownTimeProvider,
+        )
+        LockdownAlarmScheduler.scheduleNextTransition(
+            context = appContext,
+            window = window,
+            store = lockdownStore,
+            timeProvider = lockdownTimeProvider,
+        )
+        val selectableApps = ScheduledLockdownEngine.listSelectableApps(appContext)
+        val grayscale = grayscaleEngine.syncWithSystemState()
+        val modWindowMin = computeModificationWindowRemainingMinutes()
+        return RefreshSnapshot(
+            policyStatus = status,
+            tamperReport = tamper,
+            cooldownStatus = cooldown,
+            modificationWindowRemainingMinutes = modWindowMin,
+            lockdownWindow = window,
+            lockdownEnforcement = enforcement,
+            selectableApps = selectableApps,
+            grayscaleState = grayscale,
+        )
+    }
+
+    private fun applySnapshot(snapshot: RefreshSnapshot) {
+        _uiState.update {
+            it.copy(
+                policyStatus = snapshot.policyStatus,
+                tamperReport = snapshot.tamperReport,
+                cooldownStatus = snapshot.cooldownStatus,
+                modificationWindowRemainingMinutes = snapshot.modificationWindowRemainingMinutes,
+                lockdownWindow = snapshot.lockdownWindow,
+                lockdownEnforcement = snapshot.lockdownEnforcement,
+                selectableApps = snapshot.selectableApps,
+                grayscaleState = snapshot.grayscaleState,
+            )
+        }
+    }
+
+    private fun isModificationWindowActive(): Boolean {
+        val until = modificationWindowUntilElapsedMs ?: return false
+        val now = elapsedMsProvider()
+        if (now <= until) return true
+        modificationWindowUntilElapsedMs = null
+        return false
+    }
+
+    private fun computeModificationWindowRemainingMinutes(): Int {
+        val until = modificationWindowUntilElapsedMs ?: return 0
+        val remainingMs = until - elapsedMsProvider()
+        if (remainingMs <= 0L) {
+            modificationWindowUntilElapsedMs = null
+            return 0
+        }
+        return ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
     }
 
     /**
      * Enables VPN immediately (safe direction), or enforces [CooldownLockManager] when stopping VPN.
-     * Returns an [Intent] if user VPN consent is still needed.
      */
     fun onToggleVpn(launchConsent: (Intent) -> Unit) {
-        val isRunning = VpnShieldController.state.value.isRunning
+        val isRunning = vpnRunningReader()
         if (!isRunning) {
             val consent = VpnShieldController.prepareConsentIntent(appContext)
             if (consent != null) {
@@ -174,24 +242,30 @@ class ShieldViewModel(
 
         // Weakening direction: strictly gated by CooldownLockManager (FR-04).
         viewModelScope.launch {
-            val newStatus = withContext(ioDispatcher) {
-                val current = cooldownManager.inspectStatus()
-                if (current is CooldownLockStatus.ReadyToApply &&
-                    current.action == CooldownProtectedAction.DISABLE_VPN
-                ) {
-                    cooldownManager.consumeReadyUnlock()
-                    tamperStateStore.setVpnExpectedActive(false)
-                    VpnShieldController.stopShield(appContext)
-                    cooldownManager.inspectStatus()
-                } else {
-                    cooldownManager.requestUnlock(
-                        action = CooldownProtectedAction.DISABLE_VPN,
-                        durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                    )
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    if (isModificationWindowActive()) {
+                        tamperStateStore.setVpnExpectedActive(false)
+                        VpnShieldController.stopShield(appContext)
+                    } else {
+                        val current = cooldownManager.inspectStatus()
+                        if (current is CooldownLockStatus.ReadyToApply &&
+                            current.action == CooldownProtectedAction.DISABLE_VPN
+                        ) {
+                            cooldownManager.consumeReadyUnlock()
+                            tamperStateStore.setVpnExpectedActive(false)
+                            VpnShieldController.stopShield(appContext)
+                        } else {
+                            cooldownManager.requestUnlock(
+                                action = CooldownProtectedAction.DISABLE_VPN,
+                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                            )
+                        }
+                    }
+                    collectSnapshot()
                 }
+                applySnapshot(snapshot)
             }
-            _uiState.update { it.copy(cooldownStatus = newStatus) }
-            refreshAllStatuses()
         }
     }
 
@@ -201,49 +275,47 @@ class ShieldViewModel(
 
     private fun startVpnAndRecordExpectation() {
         viewModelScope.launch {
-            withContext(ioDispatcher) {
-                tamperStateStore.setVpnExpectedActive(true)
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    tamperStateStore.setVpnExpectedActive(true)
+                    VpnShieldController.startShield(appContext)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
             }
-            VpnShieldController.startShield(appContext)
-            refreshAllStatuses()
         }
     }
 
     /**
-     * Enables Grayscale immediately (safe direction), or enforces [CooldownLockManager] when disabling.
+     * Enables HaramBlur-style targeted media Grayscale immediately (safe direction),
+     * or enforces [CooldownLockManager] when disabling.
      */
     fun onToggleGrayscale() {
-        val isEnabled = _uiState.value.grayscaleState.isGrayscaleEnabled
         viewModelScope.launch {
-            if (!isEnabled) {
-                val updated = withContext(ioDispatcher) {
-                    grayscaleEngine.setGrayscaleEnabled(true)
-                }
-                _uiState.update { it.copy(grayscaleState = updated) }
-                refreshAllStatuses()
-            } else {
-                val newStatus = withContext(ioDispatcher) {
-                    val current = cooldownManager.inspectStatus()
-                    if (current is CooldownLockStatus.ReadyToApply &&
-                        current.action == CooldownProtectedAction.DISABLE_GRAYSCALE
-                    ) {
-                        cooldownManager.consumeReadyUnlock()
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    val currentlyActive = grayscaleEngine.state.value.isGrayscaleEnabled
+                    if (!currentlyActive) {
+                        grayscaleEngine.setGrayscaleEnabled(true)
+                    } else if (isModificationWindowActive()) {
                         grayscaleEngine.setGrayscaleEnabled(false)
-                        cooldownManager.inspectStatus()
                     } else {
-                        cooldownManager.requestUnlock(
-                            action = CooldownProtectedAction.DISABLE_GRAYSCALE,
-                            durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                        )
+                        val current = cooldownManager.inspectStatus()
+                        if (current is CooldownLockStatus.ReadyToApply &&
+                            current.action == CooldownProtectedAction.DISABLE_GRAYSCALE
+                        ) {
+                            cooldownManager.consumeReadyUnlock()
+                            grayscaleEngine.setGrayscaleEnabled(false)
+                        } else {
+                            cooldownManager.requestUnlock(
+                                action = CooldownProtectedAction.DISABLE_GRAYSCALE,
+                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                            )
+                        }
                     }
+                    collectSnapshot()
                 }
-                _uiState.update {
-                    it.copy(
-                        cooldownStatus = newStatus,
-                        grayscaleState = grayscaleEngine.state.value,
-                    )
-                }
-                refreshAllStatuses()
+                applySnapshot(snapshot)
             }
         }
     }
@@ -255,92 +327,163 @@ class ShieldViewModel(
      * Enables Scheduled Lockdown immediately (safe direction), or gates disabling behind CooldownLockManager.
      */
     fun onToggleLockdown() {
-        val currentWindow = _uiState.value.lockdownWindow
         viewModelScope.launch {
-            if (!currentWindow.enabled) {
-                val next = currentWindow.copy(enabled = true)
-                val enforcement = withContext(ioDispatcher) {
-                    lockdownStore.save(next)
-                    ScheduledLockdownEngine.enforceNow(appContext, next, policyController)
-                }
-                _uiState.update {
-                    it.copy(lockdownWindow = next, lockdownEnforcement = enforcement)
-                }
-            } else {
-                val newStatus = withContext(ioDispatcher) {
-                    val current = cooldownManager.inspectStatus()
-                    if (current is CooldownLockStatus.ReadyToApply &&
-                        current.action == CooldownProtectedAction.DISABLE_LOCKDOWN
-                    ) {
-                        cooldownManager.consumeReadyUnlock()
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    val currentWindow = lockdownStore.load()
+                    if (!currentWindow.enabled) {
+                        val next = currentWindow.copy(enabled = true)
+                        lockdownStore.save(next)
+                    } else if (isModificationWindowActive()) {
                         val next = currentWindow.copy(enabled = false)
                         lockdownStore.save(next)
-                        ScheduledLockdownEngine.enforceNow(appContext, next, policyController)
-                        cooldownManager.inspectStatus()
                     } else {
-                        cooldownManager.requestUnlock(
-                            action = CooldownProtectedAction.DISABLE_LOCKDOWN,
-                            durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                        )
+                        val current = cooldownManager.inspectStatus()
+                        if (current is CooldownLockStatus.ReadyToApply &&
+                            current.action == CooldownProtectedAction.DISABLE_LOCKDOWN
+                        ) {
+                            cooldownManager.consumeReadyUnlock()
+                            val next = currentWindow.copy(enabled = false)
+                            lockdownStore.save(next)
+                        } else {
+                            cooldownManager.requestUnlock(
+                                action = CooldownProtectedAction.DISABLE_LOCKDOWN,
+                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                            )
+                        }
                     }
+                    collectSnapshot()
                 }
-                _uiState.update { it.copy(cooldownStatus = newStatus) }
-                refreshAllStatuses()
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    /**
+     * Opt-in management for apps targeted by Scheduled Dark-Hours Lockdown:
+     * adding an app is immediate (safe direction); removing an app while lockdown is enabled
+     * is gated behind [CooldownLockManager] unless the modification window is open.
+     */
+    fun onToggleLockdownApp(packageName: String) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    if (ScheduledLockdownEngine.isNeverSuspendablePackage(appContext, packageName)) {
+                        return@withContext collectSnapshot()
+                    }
+                    val currentWindow = lockdownStore.load()
+                    if (packageName !in currentWindow.targetPackages) {
+                        val next = currentWindow.copy(
+                            targetPackages = currentWindow.targetPackages + packageName,
+                        )
+                        lockdownStore.save(next)
+                    } else if (!currentWindow.enabled || isModificationWindowActive()) {
+                        val next = currentWindow.copy(
+                            targetPackages = currentWindow.targetPackages - packageName,
+                        )
+                        lockdownStore.save(next)
+                    } else {
+                        val current = cooldownManager.inspectStatus()
+                        if (current is CooldownLockStatus.ReadyToApply &&
+                            current.action == CooldownProtectedAction.EDIT_BLOCKLIST
+                        ) {
+                            cooldownManager.consumeReadyUnlock()
+                            pendingRemovalPackage = null
+                            val next = currentWindow.copy(
+                                targetPackages = currentWindow.targetPackages - packageName,
+                            )
+                            lockdownStore.save(next)
+                        } else {
+                            pendingRemovalPackage = packageName
+                            cooldownManager.requestUnlock(
+                                action = CooldownProtectedAction.EDIT_BLOCKLIST,
+                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                            )
+                        }
+                    }
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
             }
         }
     }
 
     fun onStartCooldown24h() {
         viewModelScope.launch {
-            val status = withContext(ioDispatcher) {
-                cooldownManager.requestUnlock(
-                    action = CooldownProtectedAction.WEAKEN_SHIELD,
-                    durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                )
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    cooldownManager.requestUnlock(
+                        action = CooldownProtectedAction.WEAKEN_SHIELD,
+                        durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                    )
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
             }
-            _uiState.update { it.copy(cooldownStatus = status) }
         }
     }
 
     fun onCancelCooldown() {
         viewModelScope.launch {
-            val status = withContext(ioDispatcher) {
-                cooldownManager.cancelPendingRequest()
-                cooldownManager.inspectStatus()
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    pendingRemovalPackage = null
+                    cooldownManager.cancelPendingRequest()
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
             }
-            _uiState.update { it.copy(cooldownStatus = status) }
         }
     }
 
     /**
      * Executes an approved cooldown unlock once waiting time reaches zero (FR-04).
+     * Never wastes a completed cooldown on a no-op: general [CooldownProtectedAction.WEAKEN_SHIELD]
+     * opens a 15-minute monotonic modification window to adjust protection cleanly.
      */
     fun onExecuteApprovedCooldown() {
         viewModelScope.launch {
-            val updatedStatus = withContext(ioDispatcher) {
-                val approvedAction = cooldownManager.consumeReadyUnlock() ?: return@withContext cooldownManager.inspectStatus()
-                when (approvedAction) {
-                    CooldownProtectedAction.DISABLE_VPN -> {
-                        tamperStateStore.setVpnExpectedActive(false)
-                        VpnShieldController.stopShield(appContext)
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    val approvedAction = cooldownManager.consumeReadyUnlock()
+                    if (approvedAction != null) {
+                        when (approvedAction) {
+                            CooldownProtectedAction.DISABLE_VPN -> {
+                                tamperStateStore.setVpnExpectedActive(false)
+                                VpnShieldController.stopShield(appContext)
+                            }
+                            CooldownProtectedAction.DISABLE_GRAYSCALE -> {
+                                grayscaleEngine.setGrayscaleEnabled(false)
+                            }
+                            CooldownProtectedAction.DISABLE_LOCKDOWN -> {
+                                val next = lockdownStore.load().copy(enabled = false)
+                                lockdownStore.save(next)
+                            }
+                            CooldownProtectedAction.EDIT_BLOCKLIST -> {
+                                val pkgToRemove = pendingRemovalPackage
+                                pendingRemovalPackage = null
+                                if (pkgToRemove != null) {
+                                    val current = lockdownStore.load()
+                                    lockdownStore.save(
+                                        current.copy(targetPackages = current.targetPackages - pkgToRemove),
+                                    )
+                                } else {
+                                    modificationWindowUntilElapsedMs =
+                                        elapsedMsProvider() + MODIFICATION_WINDOW_MS
+                                }
+                            }
+                            CooldownProtectedAction.WEAKEN_SHIELD,
+                            CooldownProtectedAction.REQUEST_UNINSTALL,
+                            -> {
+                                modificationWindowUntilElapsedMs =
+                                    elapsedMsProvider() + MODIFICATION_WINDOW_MS
+                            }
+                        }
                     }
-                    CooldownProtectedAction.DISABLE_GRAYSCALE -> {
-                        grayscaleEngine.setGrayscaleEnabled(false)
-                    }
-                    CooldownProtectedAction.DISABLE_LOCKDOWN -> {
-                        val next = lockdownStore.load().copy(enabled = false)
-                        lockdownStore.save(next)
-                        ScheduledLockdownEngine.enforceNow(appContext, next, policyController)
-                    }
-                    CooldownProtectedAction.WEAKEN_SHIELD,
-                    CooldownProtectedAction.EDIT_BLOCKLIST,
-                    CooldownProtectedAction.REQUEST_UNINSTALL,
-                    -> Unit
+                    collectSnapshot()
                 }
-                cooldownManager.inspectStatus()
+                applySnapshot(snapshot)
             }
-            _uiState.update { it.copy(cooldownStatus = updatedStatus) }
-            refreshAllStatuses()
         }
     }
 
@@ -349,26 +492,29 @@ class ShieldViewModel(
         refreshJob?.cancel()
         _uiState.update { it.copy(isApplyingPolicies = true) }
         viewModelScope.launch {
-            val result = withContext(ioDispatcher) {
-                policyController.applyPhase1FortressPolicies(
-                    context = appContext,
-                    lockDebugging = true,
-                    enforceAlwaysOnVpn = true,
-                )
+            actionMutex.withLock {
+                val (feedback, snapshot) = withContext(ioDispatcher) {
+                    val result = policyController.applyPhase1FortressPolicies(
+                        context = appContext,
+                        lockDebugging = true,
+                        enforceAlwaysOnVpn = true,
+                    )
+                    val fb = when (result) {
+                        is PolicyApplyResult.Applied -> SpikeFeedback.Applied
+                        is PolicyApplyResult.PartialFailure -> SpikeFeedback.Partial(
+                            appliedCount = result.appliedRestrictions.size,
+                            failedCount = result.failedRestrictions.size,
+                            failureDetails = result.failedRestrictions.entries.joinToString(", ") { (k, v) -> "$k ($v)" },
+                        )
+                        PolicyApplyResult.NotDeviceOwner -> SpikeFeedback.NotDeviceOwner
+                        PolicyApplyResult.NotSupportedInStandardFlavor -> SpikeFeedback.StandardFlavor
+                        is PolicyApplyResult.Failed -> SpikeFeedback.Failed(result.reason)
+                    }
+                    fb to collectSnapshot()
+                }
+                _uiState.update { it.copy(applyFeedback = feedback, isApplyingPolicies = false) }
+                applySnapshot(snapshot)
             }
-            val feedback = when (result) {
-                is PolicyApplyResult.Applied -> SpikeFeedback.Applied
-                is PolicyApplyResult.PartialFailure -> SpikeFeedback.Partial(
-                    appliedCount = result.appliedRestrictions.size,
-                    failedCount = result.failedRestrictions.size,
-                    failureDetails = result.failedRestrictions.entries.joinToString(", ") { (k, v) -> "$k ($v)" },
-                )
-                PolicyApplyResult.NotDeviceOwner -> SpikeFeedback.NotDeviceOwner
-                PolicyApplyResult.NotSupportedInStandardFlavor -> SpikeFeedback.StandardFlavor
-                is PolicyApplyResult.Failed -> SpikeFeedback.Failed(result.reason)
-            }
-            _uiState.update { it.copy(applyFeedback = feedback, isApplyingPolicies = false) }
-            refreshAllStatuses()
         }
     }
 
@@ -376,6 +522,18 @@ class ShieldViewModel(
 
     fun onStartRescue(mode: RescueMode = RescueMode.BREATHING_4_7_8) {
         _uiState.update { it.copy(activeRescueSession = EmergencyRescueProtocol.start(mode)) }
+    }
+
+    fun onSwitchRescueMode(mode: RescueMode) {
+        _uiState.update { state ->
+            val current = state.activeRescueSession
+            val next = if (current == null) {
+                EmergencyRescueProtocol.start(mode)
+            } else {
+                EmergencyRescueProtocol.switchMode(current, mode)
+            }
+            state.copy(activeRescueSession = next)
+        }
     }
 
     fun onTickRescueSecond() {
@@ -404,8 +562,14 @@ class ShieldViewModel(
         val policyStatus: FortressPolicyStatus,
         val tamperReport: TamperReport,
         val cooldownStatus: CooldownLockStatus,
+        val modificationWindowRemainingMinutes: Int,
         val lockdownWindow: LockdownWindow,
         val lockdownEnforcement: LockdownEnforcementResult,
+        val selectableApps: List<SelectableAppInfo>,
         val grayscaleState: GrayscaleShieldState,
     )
+
+    companion object {
+        const val MODIFICATION_WINDOW_MS: Long = 15L * 60L * 1000L
+    }
 }

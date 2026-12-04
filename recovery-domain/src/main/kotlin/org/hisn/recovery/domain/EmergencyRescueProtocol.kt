@@ -48,6 +48,18 @@ object EmergencyRescueProtocol {
         )
     }
 
+    fun switchMode(state: RescueSessionState, newMode: RescueMode): RescueSessionState {
+        if (state.isCompleted || state.mode == newMode) return state
+        val completed = when (newMode) {
+            RescueMode.BREATHING_4_7_8 -> state.elapsedSeconds >= RESCUE_DURATION_SECONDS
+            RescueMode.PHYSICAL_40_STEPS -> state.stepsCompleted >= state.targetSteps
+        }
+        return state.copy(
+            mode = newMode,
+            isCompleted = completed,
+        )
+    }
+
     fun tickSecond(state: RescueSessionState): RescueSessionState {
         if (state.isCompleted) return state
         val nextElapsed = (state.elapsedSeconds + 1).coerceAtMost(RESCUE_DURATION_SECONDS)

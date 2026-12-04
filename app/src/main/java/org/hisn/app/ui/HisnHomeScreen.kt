@@ -5,18 +5,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -42,9 +51,62 @@ fun HisnHomeScreen(
     onCancelCooldown: () -> Unit,
     onExecuteApprovedCooldown: () -> Unit,
     onToggleLockdown: () -> Unit,
+    onToggleLockdownApp: (String) -> Unit,
     onApplyPolicies: () -> Unit,
     onRefreshStatus: () -> Unit,
 ) {
+    var showLockdownAppsDialog by remember { mutableStateOf(false) }
+
+    if (showLockdownAppsDialog) {
+        AlertDialog(
+            onDismissRequest = { showLockdownAppsDialog = false },
+            title = { Text(text = stringResource(R.string.lockdown_select_apps_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.lockdown_select_apps_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (uiState.selectableApps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.lockdown_no_selectable_apps),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        for (app in uiState.selectableApps) {
+                            val selected = app.packageName in uiState.lockdownWindow.targetPackages
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = selected,
+                                    onCheckedChange = { onToggleLockdownApp(app.packageName) },
+                                )
+                                Text(
+                                    text = app.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLockdownAppsDialog = false }) {
+                    Text(text = stringResource(R.string.dialog_done_button))
+                }
+            },
+        )
+    }
+
     Scaffold { innerPadding ->
         Column(
             modifier = Modifier
@@ -136,7 +198,7 @@ fun HisnHomeScreen(
                 }
             }
 
-            // 3. Universal Offline Grayscale Card
+            // 3. Universal Offline Targeted Media Grayscale Card (HaramBlur-style)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -153,9 +215,9 @@ fun HisnHomeScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     val grayscaleStatusText = when (uiState.grayscaleState.activationMode) {
-                        GrayscaleActivationMode.SYSTEM_MONOCHROME_ACTIVE ->
-                            stringResource(R.string.grayscale_status_system)
-                        GrayscaleActivationMode.NEEDS_SYSTEM_ACCESSIBILITY_SETUP ->
+                        GrayscaleActivationMode.ACTIVE_TARGETED_MEDIA_MASK ->
+                            stringResource(R.string.grayscale_status_media_mask_active)
+                        GrayscaleActivationMode.NEEDS_ACCESSIBILITY_SERVICE_PERMISSION ->
                             stringResource(R.string.grayscale_status_needs_setup)
                         GrayscaleActivationMode.DISABLED ->
                             stringResource(R.string.grayscale_status_off)
@@ -172,7 +234,7 @@ fun HisnHomeScreen(
                             )
                         }
                         if (uiState.grayscaleState.activationMode ==
-                            GrayscaleActivationMode.NEEDS_SYSTEM_ACCESSIBILITY_SETUP
+                            GrayscaleActivationMode.NEEDS_ACCESSIBILITY_SERVICE_PERMISSION
                         ) {
                             OutlinedButton(onClick = onOpenAccessibilitySettings) {
                                 Text(text = stringResource(R.string.grayscale_open_accessibility_button))
@@ -194,6 +256,15 @@ fun HisnHomeScreen(
                         text = stringResource(R.string.card_cooldown_title),
                         style = MaterialTheme.typography.labelLarge,
                     )
+                    if (uiState.modificationWindowRemainingMinutes > 0) {
+                        Text(
+                            text = stringResource(
+                                R.string.cooldown_mod_window_active_format,
+                                uiState.modificationWindowRemainingMinutes,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                     when (val cooldownStatus = uiState.cooldownStatus) {
                         CooldownLockStatus.Idle -> {
                             Text(
@@ -241,7 +312,7 @@ fun HisnHomeScreen(
                 }
             }
 
-            // 5. Scheduled Dark-Hours Lockdown Card
+            // 5. Scheduled Dark-Hours Lockdown Card (Strict Opt-In)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -253,8 +324,10 @@ fun HisnHomeScreen(
                         text = stringResource(R.string.card_lockdown_title),
                         style = MaterialTheme.typography.labelLarge,
                     )
+                    val selectedCount = uiState.lockdownWindow.targetPackages.size
                     val lockdownText = when {
                         !uiState.lockdownWindow.enabled -> stringResource(R.string.lockdown_disabled)
+                        selectedCount == 0 -> stringResource(R.string.lockdown_no_apps_selected)
                         uiState.lockdownEnforcement.isWindowActiveNow &&
                             uiState.lockdownEnforcement.isEnforcedByDeviceOwner ->
                             stringResource(
@@ -263,17 +336,22 @@ fun HisnHomeScreen(
                             )
                         uiState.lockdownEnforcement.isWindowActiveNow ->
                             stringResource(R.string.lockdown_active_advisory)
-                        else -> stringResource(R.string.lockdown_scheduled_standby)
+                        else -> stringResource(R.string.lockdown_scheduled_standby_format, selectedCount)
                     }
                     Text(text = lockdownText, style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = onToggleLockdown) {
-                        Text(
-                            text = if (uiState.lockdownWindow.enabled) {
-                                stringResource(R.string.lockdown_toggle_disable)
-                            } else {
-                                stringResource(R.string.lockdown_toggle_enable)
-                            },
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onToggleLockdown) {
+                            Text(
+                                text = if (uiState.lockdownWindow.enabled) {
+                                    stringResource(R.string.lockdown_toggle_disable)
+                                } else {
+                                    stringResource(R.string.lockdown_toggle_enable)
+                                },
+                            )
+                        }
+                        OutlinedButton(onClick = { showLockdownAppsDialog = true }) {
+                            Text(text = stringResource(R.string.lockdown_select_apps_button, selectedCount))
+                        }
                     }
                 }
             }

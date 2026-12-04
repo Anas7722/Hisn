@@ -23,7 +23,7 @@ import org.hisn.recovery.domain.RescueSessionState
 @Composable
 fun EmergencyRescueScreen(
     state: RescueSessionState,
-    hasHardwareStepSensor: Boolean,
+    isStepSensorActive: Boolean,
     onSelectMode: (RescueMode) -> Unit,
     onLogFallbackStep: () -> Unit,
     onClose: () -> Unit,
@@ -89,11 +89,17 @@ fun EmergencyRescueScreen(
                     ),
                     style = MaterialTheme.typography.titleLarge,
                 )
-                if (hasHardwareStepSensor) {
+                if (isStepSensorActive) {
                     Text(
                         text = stringResource(R.string.rescue_steps_sensor_active),
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    // Also show interactive fallback after 10s with 0 steps so an unresponsive OEM sensor never traps user.
+                    if (state.elapsedSeconds >= 10 && state.stepsCompleted == 0) {
+                        Button(onClick = onLogFallbackStep) {
+                            Text(text = stringResource(R.string.rescue_add_step_button))
+                        }
+                    }
                 } else {
                     Button(onClick = onLogFallbackStep) {
                         Text(text = stringResource(R.string.rescue_add_step_button))
