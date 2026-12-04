@@ -83,4 +83,39 @@ class TamperDetectorTest {
         assertTrue(report.isTampered)
         assertEquals(setOf(TamperEventType.BOOT_COUNT_REGRESSION), report.events)
     }
+
+    @Test
+    fun `detects revoked Device Owner, weakened Fortress policies, and fail-closed Safe Mode check`() {
+        val revokedStatus = hardenedStatus().copy(isDeviceOwnerActive = false)
+        val revokedReport = TamperDetector.evaluate(
+            policyStatus = revokedStatus,
+            isDeviceInSafeMode = false,
+            lastRecordedBootCount = 5,
+            currentBootCount = 5,
+            vpnExpectedActive = false,
+            vpnCurrentlyActive = false,
+            deviceOwnerExpectedActive = true,
+            safeModeCheckFailed = true,
+        )
+        assertTrue(revokedReport.isTampered)
+        assertTrue(TamperEventType.DEVICE_OWNER_REVOKED in revokedReport.events)
+        assertTrue(TamperEventType.SAFE_MODE_CHECK_FAILED in revokedReport.events)
+
+        val weakenedFortress = hardenedStatus().copy(
+            isDateTimeConfigDisallowed = false,
+            isProfileIsolationEnforced = false,
+            isVpnLockdownEnforced = false,
+        )
+        val weakenedReport = TamperDetector.evaluate(
+            policyStatus = weakenedFortress,
+            isDeviceInSafeMode = false,
+            lastRecordedBootCount = 5,
+            currentBootCount = 5,
+            vpnExpectedActive = true,
+            vpnCurrentlyActive = true,
+        )
+        assertTrue(TamperEventType.DATE_TIME_RESTRICTION_MISSING in weakenedReport.events)
+        assertTrue(TamperEventType.PROFILE_ISOLATION_WEAKENED in weakenedReport.events)
+        assertTrue(TamperEventType.VPN_LOCKDOWN_WEAKENED in weakenedReport.events)
+    }
 }

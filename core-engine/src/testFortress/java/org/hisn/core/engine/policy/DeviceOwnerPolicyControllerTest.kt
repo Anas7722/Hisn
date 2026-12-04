@@ -1,6 +1,8 @@
 package org.hisn.core.engine.policy
 
 import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
@@ -152,6 +154,159 @@ class DeviceOwnerPolicyControllerTest {
         )
         val snapshot = AndroidMonotonicClockProvider(context).currentSnapshot()
         assertEquals(7, snapshot.bootCount)
+        assertTrue(snapshot.bootCountAvailable)
         assertTrue(snapshot.elapsedRealtimeMs >= 0L)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O, Build.VERSION_CODES.Q, 35])
+    fun `isFullPhase1Hardened requires Always-On VPN, Lockdown, and Debugging restriction`() {
+        val complete = FortressPolicyStatus(
+            isFortressFlavor = true,
+            isDeviceOwnerActive = true,
+            isSafeBootDisallowed = true,
+            isProfileIsolationEnforced = true,
+            sdkInt = Build.VERSION.SDK_INT,
+            isUninstallBlocked = true,
+            isAlwaysOnVpnEnforced = true,
+            isVpnLockdownEnforced = true,
+            isDateTimeConfigDisallowed = true,
+            isDebuggingDisallowed = true,
+            isUnknownSourcesDisallowed = true,
+            isVpnConfigDisallowed = true,
+        )
+        assertTrue(complete.isFullPhase1Hardened)
+        assertFalse(complete.copy(isAlwaysOnVpnEnforced = false).isFullPhase1Hardened)
+        assertFalse(complete.copy(isVpnLockdownEnforced = false).isFullPhase1Hardened)
+        assertFalse(complete.copy(isDebuggingDisallowed = false).isFullPhase1Hardened)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.O, Build.VERSION_CODES.Q, 35])
+    fun `applyPhase1FortressPolicies enforces Always-On VPN lockdown or surfaces exact failure`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = HisnDeviceAdminReceiver.componentName(context)
+        shadowOf(dpm).setDeviceOwner(admin)
+
+        val recordedRestrictions = mutableSetOf<String>()
+        var alwaysOnArgs: Pair<String, Boolean>? = null
+        val trackingOps = object : DevicePolicyOps {
+            override fun addUserRestriction(dpm: DevicePolicyManager, admin: ComponentName, key: String) {
+                recordedRestrictions += key
+                dpm.addUserRestriction(admin, key)
+            }
+
+            override fun setAlwaysOnVpnPackage(
+                dpm: DevicePolicyManager,
+                admin: ComponentName,
+                packageName: String,
+                lockdown: Boolean,
+            ) {
+                alwaysOnArgs = packageName to lockdown
+                dpm.setAlwaysOnVpnPackage(admin, packageName, lockdown)
+            }
+        }
+
+        val controller = DeviceOwnerPolicyController(trackingOps)
+        val result = controller.applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = true,
+        )
+
+        val expectedRestrictions = FortressRestrictionPlanner.phase1FortressRestrictionsForApi(Build.VERSION.SDK_INT)
+        assertEquals(expectedRestrictions, recordedRestrictions)
+        assertEquals(context.packageName to true, alwaysOnArgs)
+
+        when (result) {
+            is PolicyApplyResult.Applied -> {
+                assertTrue(result.appliedRestrictions.containsAll(expectedRestrictions))
+                assertTrue(FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED in result.appliedRestrictions)
+                assertTrue(FortressRestrictionPlanner.POLICY_ALWAYS_ON_VPN_LOCKDOWN in result.appliedRestrictions)
+            }
+            is PolicyApplyResult.PartialFailure -> {
+                assertTrue(result.appliedRestrictions.containsAll(expectedRestrictions))
+                assertTrue(FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED in result.appliedRestrictions)
+                assertEquals(
+                    setOf(FortressRestrictionPlanner.POLICY_ALWAYS_ON_VPN_LOCKDOWN),
+                    result.failedRestrictions.keys,
+                )
+            }
+            else -> throw AssertionError("Unexpected result $result")
+        }
+        assertTrue(dpm.isUninstallBlocked(admin, context.packageName))
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `PartialFailure and Failed are returned accurately on OEM exceptions`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        shadowOf(dpm).setDeviceOwner(HisnDeviceAdminReceiver.componentName(context))
+
+        val partialOps = object : DevicePolicyOps {
+            override fun addUserRestriction(dpm: DevicePolicyManager, admin: ComponentName, key: String) {
+                if (key == FortressRestrictionPlanner.RESTRICTION_DISALLOW_SAFE_BOOT) {
+                    throw UnsupportedOperationException("OEM blocks safe boot restriction")
+                }
+                dpm.addUserRestriction(admin, key)
+            }
+        }
+        val partialResult = DeviceOwnerPolicyController(partialOps).applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = false,
+        )
+        assertTrue(partialResult is PolicyApplyResult.PartialFailure)
+        val partial = partialResult as PolicyApplyResult.PartialFailure
+        assertEquals(
+            setOf(FortressRestrictionPlanner.RESTRICTION_DISALLOW_SAFE_BOOT),
+            partial.failedRestrictions.keys,
+        )
+        assertTrue(FortressRestrictionPlanner.POLICY_UNINSTALL_BLOCKED in partial.appliedRestrictions)
+
+        val allFailOps = object : DevicePolicyOps {
+            override fun addUserRestriction(dpm: DevicePolicyManager, admin: ComponentName, key: String) {
+                throw SecurityException("Denied")
+            }
+
+            override fun setUninstallBlocked(
+                dpm: DevicePolicyManager,
+                admin: ComponentName,
+                packageName: String,
+                blocked: Boolean,
+            ) {
+                throw IllegalStateException("Denied")
+            }
+        }
+        val failedResult = DeviceOwnerPolicyController(allFailOps).applyPhase1FortressPolicies(
+            context = context,
+            lockDebugging = true,
+            enforceAlwaysOnVpn = false,
+        )
+        assertTrue(failedResult is PolicyApplyResult.Failed)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `setSystemGrayscale fallback fails closed when dpm setSecureSetting does not persist`() {
+        val context = RuntimeEnvironment.getApplication()
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        shadowOf(dpm).setDeviceOwner(HisnDeviceAdminReceiver.componentName(context))
+
+        val silentIgnoreOps = object : DevicePolicyOps {
+            override fun putSecureInt(resolver: ContentResolver, name: String, value: Int): Boolean = false
+            override fun setSecureSetting(
+                dpm: DevicePolicyManager,
+                admin: ComponentName,
+                setting: String,
+                value: String,
+            ) {
+                // Simulate OEM ROM silently ignoring DPM secure setting write without throwing
+            }
+        }
+        val result = DeviceOwnerPolicyController(silentIgnoreOps).setSystemGrayscale(context, enabled = true)
+        assertTrue("Must not falsely report Applied when Daltonizer remains inactive, got $result", result is PolicyApplyResult.Failed)
     }
 }
