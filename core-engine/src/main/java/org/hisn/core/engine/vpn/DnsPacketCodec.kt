@@ -20,7 +20,9 @@ object DnsPacketCodec {
     const val CLASS_IN: Int = 1
 
     fun parseQuestion(payload: ByteArray, offset: Int = 0, length: Int = payload.size - offset): DnsQuestion? {
-        if (length < DNS_HEADER_SIZE + 5) return null
+        if (offset < 0 || length < DNS_HEADER_SIZE + 5 || offset > payload.size || length > payload.size - offset) {
+            return null
+        }
         val endLimit = offset + length
         val flags = ((payload[offset + 2].toInt() and 0xFF) shl 8) or (payload[offset + 3].toInt() and 0xFF)
         val isResponse = (flags and 0x8000) != 0

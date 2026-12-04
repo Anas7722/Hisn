@@ -45,12 +45,14 @@ object VpnShieldController {
         }
     }
 
+    /**
+     * Stops [HisnVpnService] safely from either foreground or background on Android 8.0-15
+     * (API 26-35) without calling `startService()` (which throws [IllegalStateException] in background).
+     */
     fun stopShield(context: Context) {
         val appContext = context.applicationContext
-        val intent = Intent(appContext, HisnVpnService::class.java).apply {
-            action = HisnVpnService.ACTION_STOP
-        }
-        appContext.startService(intent)
+        HisnVpnService.requestStopIfRunning()
+        appContext.stopService(Intent(appContext, HisnVpnService::class.java))
     }
 
     internal fun setRunning(running: Boolean) {
@@ -70,5 +72,9 @@ object VpnShieldController {
             }
             FilterDecision.Allow -> Unit
         }
+    }
+
+    internal fun resetForTest() {
+        _state.value = VpnShieldState()
     }
 }

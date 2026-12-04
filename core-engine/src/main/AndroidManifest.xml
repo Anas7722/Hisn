@@ -8,7 +8,7 @@
     <application>
         <service
             android:name="org.hisn.core.engine.vpn.HisnVpnService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>

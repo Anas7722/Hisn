@@ -11,9 +11,11 @@ object TlsSniExtractor {
     private const val NAME_TYPE_HOST_NAME = 0x00
 
     fun extractSni(payload: ByteArray, offset: Int = 0, length: Int = payload.size - offset): String? {
-        val end = offset + length
         // Minimum TLS record header (5) + handshake header (4) + version (2) + random (32) = 43 bytes
-        if (length < 43) return null
+        if (offset < 0 || length < 43 || offset > payload.size || length > payload.size - offset) {
+            return null
+        }
+        val end = offset + length
         if ((payload[offset].toInt() and 0xFF) != CONTENT_TYPE_HANDSHAKE) return null
 
         val recordLength = readUint16(payload, offset + 3)
