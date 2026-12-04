@@ -58,23 +58,104 @@ PRODUCTION_SOURCE_ROOTS = (
 
 
 def strip_kotlin_comments_and_strings(source: str) -> str:
-    """Lexes Kotlin source to strip line comments, nested /* */ comments, and string literals
-    without corrupting URLs like `"https://example.com"` inside strings."""
+    """Lexes Kotlin source to strip line comments, nested /* */ comments, and literal string
+    contents while preserving `${...}` template expressions and avoiding URL corruption."""
     out: list[str] = []
     i = 0
     n = len(source)
     block_depth = 0
+    # Frame stack holds ['code', brace_depth], 'str', or 'raw' (triple-quoted string).
+    frames: list[object] = [["code", 0]]
 
     while i < n:
         ch = source[i]
         nxt = source[i + 1] if i + 1 < n else ""
+        top = frames[-1]
 
-        if block_depth > 0:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
+        if isinstance(top, list):
+            if block_depth > 0:
+                if ch == "/" and nxt == "*":
+                    block_depth += 1
+                    i += 2
+                elif ch == "*" and nxt == "/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    if ch == "\n":
+                        out.append("\n")
+                    i += 1
+                continue
+
+            # Line comment
+            if ch == "/" and nxt == "/":
                 i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
+                while i < n and source[i] != "\n":
+                    i += 1
+                continue
+
+            # Block comment (supports Kotlin nested block comments)
+            if ch == "/" and nxt == "*":
+                block_depth = 1
+                i += 2
+                continue
+
+            # Raw triple-quoted string literal """..."""
+            if source.startswith('"""', i):
+                out.append(" ")
+                frames.append("raw")
+                i += 3
+                continue
+
+            # Normal string literal "..."
+            if ch == '"':
+                out.append(" ")
+                frames.append("str")
+                i += 1
+                continue
+
+            # Char literal '.'
+            if ch == "'":
+                out.append("''")
+                i += 1
+                while i < n and source[i] != "'":
+                    if source[i] == "\\" and i + 1 < n:
+                        i += 2
+                    else:
+                        i += 1
+                i += 1
+                continue
+
+            if ch == "{":
+                if len(frames) > 1:
+                    top[1] += 1
+                out.append(ch)
+                i += 1
+                continue
+
+            if ch == "}":
+                if len(frames) > 1:
+                    top[1] -= 1
+                    if top[1] == 0:
+                        frames.pop()
+                        out.append(" ")
+                        i += 1
+                        continue
+                out.append(ch)
+                i += 1
+                continue
+
+            out.append(ch)
+            i += 1
+            continue
+
+        if top == "raw":
+            if source.startswith('"""', i):
+                out.append(" ")
+                frames.pop()
+                i += 3
+            elif ch == "$" and nxt == "{":
+                out.append(" ")
+                frames.append(["code", 1])
                 i += 2
             else:
                 if ch == "\n":
@@ -82,56 +163,21 @@ def strip_kotlin_comments_and_strings(source: str) -> str:
                 i += 1
             continue
 
-        # Line comment
-        if ch == "/" and nxt == "/":
+        # top == "str"
+        if ch == "\\" and i + 1 < n:
             i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-
-        # Block comment (supports Kotlin nested block comments)
-        if ch == "/" and nxt == "*":
-            block_depth = 1
+        elif ch == '"':
+            out.append(" ")
+            frames.pop()
+            i += 1
+        elif ch == "$" and nxt == "{":
+            out.append(" ")
+            frames.append(["code", 1])
             i += 2
-            continue
-
-        # Raw triple-quoted string literal """..."""
-        if source.startswith('"""', i):
-            out.append('""')
-            i += 3
-            while i < n and not source.startswith('"""', i):
-                if source[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i += 3
-            continue
-
-        # Normal string literal "..."
-        if ch == '"':
-            out.append('""')
+        else:
+            if ch == "\n":
+                out.append("\n")
             i += 1
-            while i < n and source[i] != '"':
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                else:
-                    i += 1
-            i += 1
-            continue
-
-        # Char literal '.'
-        if ch == "'":
-            out.append("''")
-            i += 1
-            while i < n and source[i] != "'":
-                if source[i] == "\\" and i + 1 < n:
-                    i += 2
-                else:
-                    i += 1
-            i += 1
-            continue
-
-        out.append(ch)
-        i += 1
 
     return "".join(out)
 

@@ -12,13 +12,6 @@ struct ParsedFlags {
     dry_run: bool,
 }
 
-fn is_known_flag(token: &str) -> bool {
-    matches!(
-        token,
-        "--serial" | "--apk" | "--dry-run" | "--help" | "-h" | "--version" | "-V"
-    )
-}
-
 fn print_usage() {
     println!(
         "Hisn Provisioner CLI v{} (Android API {}-{})",
@@ -53,7 +46,7 @@ fn parse_flags(
                 let val = args.get(i + 1).ok_or_else(|| {
                     ProvisionError::InvalidArguments("Missing value for --serial".to_string())
                 })?;
-                if val.trim().is_empty() || val.starts_with('-') {
+                if val.trim().is_empty() || val.trim_start().starts_with('-') {
                     return Err(ProvisionError::InvalidArguments(format!(
                         "Invalid value '{val}' for --serial"
                     )));
@@ -70,9 +63,10 @@ fn parse_flags(
                 let val = args.get(i + 1).ok_or_else(|| {
                     ProvisionError::InvalidArguments("Missing value for --apk".to_string())
                 })?;
-                if val.trim().is_empty() || is_known_flag(val) {
+                if val.trim().is_empty() || val.trim_start().starts_with('-') {
                     return Err(ProvisionError::InvalidArguments(format!(
-                        "Invalid value '{val}' for --apk"
+                        "Invalid value '{val}' for --apk (use ./{file} if filename starts with '-')",
+                        file = val.trim()
                     )));
                 }
                 parsed.apk = Some(val.clone());
@@ -288,6 +282,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err2, ProvisionError::InvalidArguments(_)));
+
+        let injected_apk = run_cli_with_runner(
+            &s(&["provision", "--apk", "-t.apk"]),
+            &runner,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(injected_apk, ProvisionError::InvalidArguments(_)));
+
+        let spaced_injected_apk = run_cli_with_runner(
+            &s(&["provision", "--apk", "  --grant-runtime-permissions.apk"]),
+            &runner,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(spaced_injected_apk, ProvisionError::InvalidArguments(_)));
     }
 
     #[test]
@@ -343,5 +353,25 @@ mod tests {
         let runner = StubRunner(map);
         run_cli_with_runner(&s(&["verify"]), &runner, false)
             .expect("verify should pass on fully locked API 35");
+    }
+
+    #[test]
+    fn verify_fails_on_api_35_when_managed_or_private_profile_restriction_is_missing() {
+        let mut map = HashMap::new();
+        map.insert("devices -l".to_string(), ok("List of devices attached\nP35 device\n"));
+        map.insert("-s P35 shell getprop ro.build.version.sdk".to_string(), ok("35\n"));
+        map.insert("-s P35 shell getprop ro.product.manufacturer".to_string(), ok("Google\n"));
+        map.insert("-s P35 shell getprop ro.product.model".to_string(), ok("Pixel 9\n"));
+        map.insert("-s P35 shell getprop ro.build.version.release".to_string(), ok("15\n"));
+        map.insert(
+            "-s P35 shell dumpsys device_policy".to_string(),
+            ok(&format!(
+                "  Device Owner:\n    admin=ComponentInfo{{{FORTRESS_ADMIN_COMPONENT}}}\n    Global restrictions:\n      no_safe_boot\n      no_add_user\n      no_add_managed_profile\n"
+            )),
+        );
+
+        let runner = StubRunner(map);
+        let err = run_cli_with_runner(&s(&["verify"]), &runner, false).unwrap_err();
+        assert!(matches!(err, ProvisionError::CommandFailed { .. }));
     }
 }

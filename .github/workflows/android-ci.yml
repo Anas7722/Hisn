@@ -26,6 +26,12 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify repository docs and invariants
+        run: python3 scripts/verify_repo_docs.py
+
+      - name: Run Hisn Provisioner CLI tests
+        run: cargo test --manifest-path tools/hisn-provisioner/Cargo.toml
+
       - name: Build Standard and Fortress Debug & Release APKs
         run: ./gradlew assembleStandardDebug assembleFortressDebug assembleStandardRelease assembleFortressRelease --no-daemon
 
@@ -37,11 +43,11 @@ jobs:
             APK="$(find "app/build/outputs/apk/${FLAVOR}/release" -name "*.apk" | head -n 1)"
             test -f "$APK"
             TREE="$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK")"
-            if echo "$TREE" | grep -q 'android:testOnly.*=true\|android:testOnly.*=0xffffffff'; then
+            if echo "$TREE" | grep -Eq 'android:testOnly[^=]*=(\(type 0x12\))?(true|0xffffffff)\b'; then
               echo "ERROR: ${FLAVOR}Release APK has android:testOnly=true!" >&2
               exit 1
             fi
-            if ! echo "$TREE" | grep -q 'android:testOnly.*=false\|android:testOnly.*=0x0'; then
+            if ! echo "$TREE" | grep -Eq 'android:testOnly[^=]*=(\(type 0x12\))?(false|0x0)\b'; then
               echo "ERROR: ${FLAVOR}Release APK does not explicitly declare android:testOnly=false!" >&2
               exit 1
             fi

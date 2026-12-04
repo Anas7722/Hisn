@@ -4,10 +4,8 @@ use std::process::Command;
 
 pub const MIN_SUPPORTED_API: u32 = 26;
 pub const MAX_SUPPORTED_API: u32 = 35;
-pub const FORTRESS_PACKAGE: &str = "org.hisn.app.fortress";
 pub const FORTRESS_ADMIN_COMPONENT: &str =
     "org.hisn.app.fortress/org.hisn.core.engine.fortress.HisnDeviceAdminReceiver";
-pub const PERMISSION_WRITE_SECURE_SETTINGS: &str = "android.permission.WRITE_SECURE_SETTINGS";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbOutput {
@@ -155,10 +153,16 @@ pub fn is_supported_api(sdk_int: u32) -> bool {
 }
 
 pub fn validate_apk_path(apk: &str, require_exists: bool) -> Result<(), ProvisionError> {
-    if apk.trim().is_empty() {
+    let trimmed = apk.trim();
+    if trimmed.is_empty() {
         return Err(ProvisionError::InvalidArguments(
             "APK path must not be empty".to_string(),
         ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(ProvisionError::InvalidArguments(format!(
+            "APK path '{apk}' must not start with '-' (use ./{trimmed} for filenames beginning with '-')"
+        )));
     }
     let path = Path::new(apk);
     let is_apk = path
@@ -284,6 +288,30 @@ fn contains_exact_component(line: &str, component: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestrictionScope {
+    None,
+    /// `Global restrictions:`, `Device Owner restrictions:`, `Effective restrictions:`,
+    /// `User restrictions:`, or `userRestrictions:` — explicit `=false` overrides prior `true`.
+    AuthoritativeGlobalOrEffective,
+    /// `Local restrictions:` — additive (`=true` enables), but `=false` cannot wipe
+    /// an active `Global` / `Device Owner` restriction.
+    LocalAdditiveOnly,
+}
+
+fn apply_restriction_value(target: &mut bool, val: bool, scope: RestrictionScope) {
+    match scope {
+        RestrictionScope::LocalAdditiveOnly => {
+            if val {
+                *target = true;
+            }
+        }
+        RestrictionScope::AuthoritativeGlobalOrEffective | RestrictionScope::None => {
+            *target = val;
+        }
+    }
+}
+
 /// Strictly parses `dumpsys device_policy` output across Android 8.0-15 (API 26-35) without false positives:
 /// - `is_hisn_device_owner` is true ONLY if `FORTRESS_ADMIN_COMPONENT` appears with exact boundaries
 ///   inside the `Device Owner:` section (not as a regular Device Admin or Profile Owner).
@@ -291,7 +319,8 @@ fn contains_exact_component(line: &str, component: &str) -> bool {
 ///   `Global restrictions:`, `Local restrictions:`, and `userRestrictions:`.
 /// - Resets `current_user_is_primary = true` upon entering `Device Owner:` so an earlier `User 10:`
 ///   section never suppresses Device Owner global restrictions.
-/// - Respects explicit `=false` overrides in `Effective restrictions:`.
+/// - Preserves global Device Owner restrictions if a later `Local restrictions:` block reports `=false`,
+///   while still honoring explicit `=false` overrides in `Effective restrictions:` / `Global restrictions:`.
 pub fn parse_device_policy_dump(dump: &str) -> DevicePolicyState {
     let mut is_owner = false;
     let mut safe_boot = false;
@@ -301,7 +330,7 @@ pub fn parse_device_policy_dump(dump: &str) -> DevicePolicyState {
 
     let mut in_device_owner_section = false;
     let mut device_owner_indent: usize = 0;
-    let mut in_restriction_block = false;
+    let mut restriction_scope = RestrictionScope::None;
     let mut restriction_indent: usize = 0;
     let mut current_user_is_primary = true;
 
@@ -318,8 +347,8 @@ pub fn parse_device_policy_dump(dump: &str) -> DevicePolicyState {
         }
 
         // Detect exit from restriction block
-        if in_restriction_block && indent <= restriction_indent {
-            in_restriction_block = false;
+        if restriction_scope != RestrictionScope::None && indent <= restriction_indent {
+            restriction_scope = RestrictionScope::None;
         }
 
         if trimmed.starts_with("Device Owner:") {
@@ -349,31 +378,41 @@ pub fn parse_device_policy_dump(dump: &str) -> DevicePolicyState {
         }
 
         // Enter restriction block for Device Owner or primary user (User 0)
-        let is_restriction_header = trimmed.starts_with("User restrictions:")
+        let header_scope = if trimmed.starts_with("Local restrictions:") {
+            Some(RestrictionScope::LocalAdditiveOnly)
+        } else if trimmed.starts_with("User restrictions:")
             || trimmed.starts_with("Effective restrictions:")
             || trimmed.starts_with("Device Owner restrictions:")
             || trimmed.starts_with("Global restrictions:")
-            || trimmed.starts_with("Local restrictions:")
-            || trimmed.starts_with("userRestrictions:");
+            || trimmed.starts_with("userRestrictions:")
+        {
+            Some(RestrictionScope::AuthoritativeGlobalOrEffective)
+        } else {
+            None
+        };
 
-        if is_restriction_header && (in_device_owner_section || current_user_is_primary) {
-            in_restriction_block = true;
-            restriction_indent = indent;
+        if let Some(scope) = header_scope {
+            if in_device_owner_section || current_user_is_primary {
+                restriction_scope = scope;
+                restriction_indent = indent;
+            }
             continue;
         }
 
-        if in_restriction_block || (in_device_owner_section && current_user_is_primary) {
+        if restriction_scope != RestrictionScope::None
+            || (in_device_owner_section && current_user_is_primary)
+        {
             if let Some(val) = parse_restriction_line(trimmed, "no_safe_boot") {
-                safe_boot = val;
+                apply_restriction_value(&mut safe_boot, val, restriction_scope);
             }
             if let Some(val) = parse_restriction_line(trimmed, "no_add_user") {
-                add_user = val;
+                apply_restriction_value(&mut add_user, val, restriction_scope);
             }
             if let Some(val) = parse_restriction_line(trimmed, "no_add_managed_profile") {
-                add_managed_profile = val;
+                apply_restriction_value(&mut add_managed_profile, val, restriction_scope);
             }
             if let Some(val) = parse_restriction_line(trimmed, "no_add_private_profile") {
-                add_private_profile = val;
+                apply_restriction_value(&mut add_private_profile, val, restriction_scope);
             }
         }
     }
@@ -551,37 +590,6 @@ pub fn provision_device<R: AdbRunner>(
         }
     }
 
-    // Grant WRITE_SECURE_SETTINGS so Fortress Mode can toggle hardware monochrome (Daltonizer) directly.
-    let grant_cmd = format!(
-        "adb -s {} shell pm grant {} {}",
-        inspection.serial, FORTRESS_PACKAGE, PERMISSION_WRITE_SECURE_SETTINGS
-    );
-    commands.push(grant_cmd.clone());
-    if !dry_run {
-        let out = runner.run(&[
-            "-s",
-            &inspection.serial,
-            "shell",
-            "pm",
-            "grant",
-            FORTRESS_PACKAGE,
-            PERMISSION_WRITE_SECURE_SETTINGS,
-        ])?;
-        let combined = format!("{} {}", out.stdout.trim(), out.stderr.trim())
-            .trim()
-            .to_string();
-        if !out.success()
-            || combined.contains("Exception")
-            || combined.contains("Error:")
-            || combined.contains("Operation not allowed")
-        {
-            return Err(ProvisionError::CommandFailed {
-                command: grant_cmd,
-                details: combined,
-            });
-        }
-    }
-
     Ok(ProvisionReport {
         serial: inspection.serial,
         sdk_int: inspection.sdk_int,
@@ -596,6 +604,37 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_APK_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempApkFile {
+        path: PathBuf,
+    }
+
+    impl TempApkFile {
+        fn new(bytes: &[u8]) -> Self {
+            let seq = TEMP_APK_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "hisn_test_{}_{}.apk",
+                std::process::id(),
+                seq
+            ));
+            fs::write(&path, bytes).expect("temp apk write should succeed");
+            Self { path }
+        }
+
+        fn as_str(&self) -> &str {
+            self.path.to_str().expect("temp apk path must be UTF-8")
+        }
+    }
+
+    impl Drop for TempApkFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 
     struct MockAdbRunner {
         responses: HashMap<String, AdbOutput>,
@@ -747,6 +786,48 @@ R58N12345              unauthorized transport_id:2
     }
 
     #[test]
+    fn parse_dump_preserves_global_restriction_when_local_restrictions_reports_false() {
+        let dump = format!(
+            "\
+  Device Owner:
+    admin=ComponentInfo{{{FORTRESS_ADMIN_COMPONENT}}}
+    Global restrictions:
+      no_safe_boot=true
+      no_add_user=true
+      no_add_managed_profile=true
+  User 0:
+    Local restrictions:
+      no_safe_boot=false
+      no_add_user=false
+"
+        );
+        let parsed = parse_device_policy_dump(&dump);
+        assert!(parsed.is_hisn_device_owner);
+        assert!(
+            parsed.safe_boot_disallowed,
+            "Local restrictions=false must not wipe Global/Device Owner restriction"
+        );
+        assert!(parsed.add_user_disallowed);
+        assert!(parsed.add_managed_profile_disallowed);
+    }
+
+    #[test]
+    fn inspect_device_propagates_dumpsys_failure_instead_of_swallowing() {
+        let mut map = base_device_responses("EMU29", "29", "");
+        map.insert(
+            "-s EMU29 shell dumpsys device_policy".to_string(),
+            AdbOutput {
+                status_code: 1,
+                stdout: String::new(),
+                stderr: "service device_policy not found".to_string(),
+            },
+        );
+        let runner = MockAdbRunner::new(map);
+        let err = inspect_device(&runner, Some("EMU29")).unwrap_err();
+        assert!(matches!(err, ProvisionError::CommandFailed { .. }));
+    }
+
+    #[test]
     fn provision_dry_run_executes_no_mutating_adb_commands_and_allows_unbuilt_apk() {
         let map = base_device_responses("EMU29", "29", "Current Device Policy Manager state:\n");
         let runner = MockAdbRunner::new(map);
@@ -760,7 +841,7 @@ R58N12345              unauthorized transport_id:2
         .expect("dry-run should succeed without requiring APK on disk");
 
         assert!(report.dry_run);
-        assert_eq!(report.executed_commands.len(), 3);
+        assert_eq!(report.executed_commands.len(), 2);
         let calls = runner.calls.borrow();
         assert!(!calls.iter().any(|c| c.contains("install")));
         assert!(!calls.iter().any(|c| c.contains("dpm set-device-owner")));
@@ -768,42 +849,33 @@ R58N12345              unauthorized transport_id:2
     }
 
     #[test]
-    fn provision_real_run_sets_owner_and_grants_write_secure_settings_and_is_idempotent() {
-        // 1. Fresh device: sets Device Owner and grants WRITE_SECURE_SETTINGS
+    fn provision_real_run_sets_device_owner_without_pm_grant_and_is_idempotent() {
+        // 1. Fresh device: sets Device Owner (no WRITE_SECURE_SETTINGS pm grant required)
         let mut map = base_device_responses("EMU29", "29", "Current Device Policy Manager state:\n");
         map.insert(
             format!("-s EMU29 shell dpm set-device-owner {FORTRESS_ADMIN_COMPONENT}"),
             ok(&format!("Success: Device owner set to package {FORTRESS_ADMIN_COMPONENT}\n")),
         );
-        map.insert(
-            format!("-s EMU29 shell pm grant {FORTRESS_PACKAGE} {PERMISSION_WRITE_SECURE_SETTINGS}"),
-            ok(""),
-        );
         let runner = MockAdbRunner::new(map);
         let report = provision_device(&runner, Some("EMU29"), None, false).unwrap();
-        assert_eq!(report.executed_commands.len(), 2);
+        assert_eq!(report.executed_commands.len(), 1);
         let calls = runner.calls.borrow();
         assert!(calls.iter().any(|c| c.contains("dpm set-device-owner")));
-        assert!(calls.iter().any(|c| c.contains("pm grant")));
+        assert!(!calls.iter().any(|c| c.contains("pm grant")));
 
-        // 2. Already Device Owner: idempotent re-run skips `dpm set-device-owner`
+        // 2. Already Device Owner without --apk: idempotent re-run executes 0 mutating commands
         let owned_dump = format!("  Device Owner:\n    admin=ComponentInfo{{{FORTRESS_ADMIN_COMPONENT}}}\n");
-        let mut map2 = base_device_responses("EMU29", "29", &owned_dump);
-        map2.insert(
-            format!("-s EMU29 shell pm grant {FORTRESS_PACKAGE} {PERMISSION_WRITE_SECURE_SETTINGS}"),
-            ok(""),
-        );
+        let map2 = base_device_responses("EMU29", "29", &owned_dump);
         let runner2 = MockAdbRunner::new(map2);
         let report2 = provision_device(&runner2, Some("EMU29"), None, false).unwrap();
-        assert_eq!(report2.executed_commands.len(), 1);
+        assert_eq!(report2.executed_commands.len(), 0);
         assert!(!runner2.calls.borrow().iter().any(|c| c.contains("dpm set-device-owner")));
     }
 
     #[test]
     fn provision_detects_adb_install_failure_and_partial_dpm_failure_with_real_apk_file() {
-        let tmp_apk = std::env::temp_dir().join("hisn_test_dummy.apk");
-        fs::write(&tmp_apk, b"PK\x03\x04").unwrap();
-        let apk_str = tmp_apk.to_str().unwrap();
+        let tmp_apk = TempApkFile::new(b"PK\x03\x04");
+        let apk_str = tmp_apk.as_str();
 
         // 1. adb install fails with exit code 0 + Failure [...]
         let mut map = base_device_responses("EMU29", "29", "Current Device Policy Manager state:\n");
@@ -830,14 +902,16 @@ R58N12345              unauthorized transport_id:2
             }
             other => panic!("expected CommandFailed, got {other:?}"),
         }
-
-        let _ = fs::remove_file(&tmp_apk);
     }
 
     #[test]
-    fn validate_apk_path_checks_extension_and_existence_when_required() {
+    fn validate_apk_path_checks_extension_prefix_and_existence_when_required() {
         assert!(matches!(
             validate_apk_path("   ", false),
+            Err(ProvisionError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            validate_apk_path("-t.apk", false),
             Err(ProvisionError::InvalidArguments(_))
         ));
         assert!(matches!(

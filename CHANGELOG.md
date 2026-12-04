@@ -4,11 +4,11 @@
 
 ## [Unreleased]
 
-### تحصينات ما بعد المراجعة للمرحلتين 0 و1 (Pre-Release Hardening)
-- تحصين `CooldownLockManager` بتشفير `AES-256-GCM` عبر `Android Keystore` مع `.commit()` والفشل المغلق، وإصلاح تصفير `missedBootGaps`، وإضافة التحقق الصامت من `NTP` (`SntpTimeVerifier`)، ومنع مسح علامة التلاعب، واستكمال `isFullPhase1Hardened` وكاشف التلاعب `TamperDetector` + `HisnBootCompletedReceiver` (PR #17).
-- إصلاح محرك `Local VPN` (`HisnVpnService`) لتوجيه شامل (`0.0.0.0/0` و`::/0`) مع فحص `TLS SNI` وحجب `DoT (853)` و`DoH` بالـ IP بدون MITM، ومعالجة DNS متزامنة مع خوادم احتياطية، وضبط `android:exported="true"` وإيقاف آمن من الخلفية، وتوسيع `SafeSearch` للنطاقات الإقليمية وحل CNAME الديناميكي (PR #18).
-- ربط بوابة `CooldownLockManager` فعلياً بأزرار إيقاف الحماية في `ShieldViewModel` (`MVI / StateFlow`)، وتنفيذ تعليق التطبيقات في `ScheduledLockdownEngine` وربط مستشعر الخطوات في الإنقاذ 90 ثانية وإصلاح `GrayscaleModeEngine` للوضع القياسي (PR #19).
-- تحصين `tools/hisn-provisioner` (دعم `Global/Local restrictions` و`=false` في `dumpsys`، قابلية إعادة التشغيل، ومنح `WRITE_SECURE_SETTINGS` عبر `pm grant`) وتقوية فحوصات CI (`aapt2` لـ `testOnly="false"` وLint شامل) و`verify_repo_docs.py` ونقل قاعدة R8 إلى `core-engine/src/fortress/consumer-rules.pro`.
+### تحصينات البنية التحتية، النشر، والتحقق الآلي (Provisioner, CI & Verification)
+- تحصين أداة `tools/hisn-provisioner`: منع تمرير مسارات تبدأ بـ `-` إلى `adb install` (`--apk` و`validate_apk_path`)، وحفظ قيود `Global/Device Owner` من التصفير عند ظهور `Local restrictions: =false`، وتحسين قابلية إعادة التشغيل الآمن دون الاعتماد على `WRITE_SECURE_SETTINGS`، مع استعادة اختبارات الفشل وعزل الملفات المؤقتة.
+- تقوية مسار `.github/workflows/android-ci.yml`: تشغيل `verify_repo_docs.py` و`cargo test` وتصحيح فحص `aapt2 dump xmltree` ليتحقق بدقة من `android:testOnly="false"` بصيغتي النص والهكس (`0x0`).
+- تحديث المحلل المعجمي في `scripts/verify_repo_docs.py` للاحتفاظ بالتعابير البرمجية داخل قوالب السلاسل النصية (`${...}`) عند فحص حظر ساعة النظام (`ADR-005`).
+- عزل قواعد R8/ProGuard الخاصة بنكهة `fortress` في `core-engine/src/fortress/consumer-rules.pro` بدلاً من `:app`، ومواءمة نص معيار الخروج للمرحلة 0 في `docs/ROADMAP.md`.
 
 ### المرحلة 1 — النسخة الأولية الصلبة: الدرع ومؤقت التبريد (MVP — The Shield)
 - استكمال كافة سياسات `Fortress Mode` المتوافقة مع Android 8.0–15 (`API 26–35`): إغلاق الوضع الآمن (`DISALLOW_SAFE_BOOT`)، منع الحذف (`setUninstallBlocked`)، فرض `Always-On VPN + Lockdown` (مع بديل `API 26–28`)، منع تعديل الوقت (`DISALLOW_CONFIG_DATE_TIME`)، منع `USB Debugging` والمصادر غير المعروفة وعزل الملفات و`Private Space`، وإضافة كاشف التلاعب `TamperDetector` بإشارات عديمة المعرفة (`Zero-Knowledge`) (#11).
