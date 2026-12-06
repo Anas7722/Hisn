@@ -1,0 +1,83 @@
+package org.hisn.core.data.repository
+
+import android.os.Build
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.hisn.core.data.db.HisnDatabase
+import org.hisn.core.data.db.HisnDatabaseFactory
+import org.hisn.core.data.security.CompanionSecretStore
+import org.hisn.recovery.domain.companion.CompanionPairingSecret
+import org.hisn.recovery.domain.companion.CompanionSignalType
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.O, Build.VERSION_CODES.Q, 35])
+class CompanionRepositoryTest {
+
+    private class InMemoryCompanionSecretStore : CompanionSecretStore {
+        private var secret: CompanionPairingSecret? = null
+        override fun loadSecret(): CompanionPairingSecret? = secret
+        override fun saveSecret(secret: CompanionPairingSecret) {
+            this.secret = secret
+        }
+
+        override fun clearSecret() {
+            this.secret = null
+        }
+    }
+
+    private lateinit var userDb: HisnDatabase
+    private lateinit var companionDb: HisnDatabase
+    private lateinit var userRepo: CompanionRepository
+    private lateinit var companionRepo: CompanionRepository
+
+    @Before
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        userDb = HisnDatabaseFactory.createInMemoryForTesting(context)
+        companionDb = HisnDatabaseFactory.createInMemoryForTesting(context)
+        userRepo = CompanionRepository(userDb.companionConfigDao(), InMemoryCompanionSecretStore())
+        companionRepo = CompanionRepository(companionDb.companionConfigDao(), InMemoryCompanionSecretStore())
+    }
+
+    @After
+    fun tearDown() {
+        userDb.close()
+        companionDb.close()
+    }
+
+    @Test
+    fun `pairing, emitting audited 69-byte signals, and verifying 6-digit approval code succeed`() = runTest {
+        val pairingCode = userRepo.generateNewPairing()
+        val pairedStatus = companionRepo.pairWithCode(pairingCode)
+        assertTrue(pairedStatus.isPaired)
+
+        val userStatus = userRepo.observeStatus().first()
+        assertEquals(userStatus.pairFingerprintHex, pairedStatus.pairFingerprintHex)
+
+        val generated = userRepo.emitSymbolicSignal(CompanionSignalType.UNLOCK_APPROVAL_REQUEST)
+        assertEquals(69, generated.rawPacket.size)
+        assertTrue(generated.auditResult.passed)
+        assertTrue(generated.challengeId in 100_000..999_999)
+
+        val decoded = companionRepo.decryptIncomingToken(generated.encodedToken)
+        assertEquals(CompanionSignalType.UNLOCK_APPROVAL_REQUEST, decoded.signalType)
+        assertEquals(generated.challengeId, decoded.challengeId)
+
+        val approvalCode = companionRepo.deriveApprovalCodeForCompanion(decoded.challengeId)
+        assertTrue(userRepo.verifyApprovalCode(generated.challengeId, approvalCode))
+        assertFalse(userRepo.verifyApprovalCode(generated.challengeId, "999999".takeIf { it != approvalCode } ?: "000000"))
+
+        userRepo.unpair()
+        assertFalse(userRepo.observeStatus().first().isPaired)
+    }
+}
