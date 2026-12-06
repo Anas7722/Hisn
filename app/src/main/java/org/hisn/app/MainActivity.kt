@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -19,7 +20,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -28,9 +31,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,9 +44,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -57,6 +65,9 @@ import org.hisn.app.ui.EmergencyRescueScreen
 import org.hisn.app.ui.HisnHomeScreen
 import org.hisn.app.ui.RecoveryTabScreen
 import org.hisn.app.ui.TawbahFlowScreen
+import org.hisn.app.ui.components.HisnShieldEmblem
+import org.hisn.app.ui.theme.HisnBrandColors
+import org.hisn.app.ui.theme.HisnTheme
 import org.hisn.core.data.HisnRecoveryVault
 import org.hisn.core.data.LocalStorageConfig
 import org.hisn.core.data.repository.CompanionPairingStatus
@@ -76,6 +87,7 @@ import org.hisn.recovery.domain.companion.CompanionSignalType
 import org.hisn.recovery.domain.companion.DecodedCompanionSignal
 import java.time.LocalDate
 import java.time.LocalTime
+import java.util.Locale
 
 enum class HisnTab {
     SHIELD,
@@ -86,6 +98,15 @@ enum class HisnTab {
 class MainActivity : ComponentActivity() {
 
     private val viewModel: ShieldViewModel by viewModels()
+
+    override fun attachBaseContext(newBase: Context) {
+        val arabicLocale = Locale("ar")
+        Locale.setDefault(arabicLocale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(arabicLocale)
+        config.setLayoutDirection(arabicLocale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -283,9 +304,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val tawbah = activeTawbahSession
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                HisnTheme {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = HisnBrandColors.MidnightBackground,
+                    ) {
+                        val tawbah = activeTawbahSession
                     when {
                         rescueSession != null -> {
                             EmergencyRescueScreen(
@@ -371,8 +396,12 @@ class MainActivity : ComponentActivity() {
 
                         else -> {
                             Scaffold(
+                                containerColor = HisnBrandColors.MidnightBackground,
                                 bottomBar = {
-                                    NavigationBar {
+                                    NavigationBar(
+                                        containerColor = HisnBrandColors.DeepNavy,
+                                        contentColor = HisnBrandColors.PureWhite,
+                                    ) {
                                         HisnTab.entries.forEach { tab ->
                                             val selected = selectedTab == tab
                                             val labelRes = when (tab) {
@@ -390,14 +419,21 @@ class MainActivity : ComponentActivity() {
                                                             .clip(CircleShape)
                                                             .background(
                                                                 if (selected) {
-                                                                    MaterialTheme.colorScheme.primary
+                                                                    HisnBrandColors.Turquoise
                                                                 } else {
-                                                                    MaterialTheme.colorScheme.outline
+                                                                    HisnBrandColors.MutedText.copy(alpha = 0.55f)
                                                                 },
                                                             ),
                                                     )
                                                 },
                                                 label = { Text(text = stringResource(labelRes)) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = HisnBrandColors.Turquoise,
+                                                    selectedTextColor = HisnBrandColors.Turquoise,
+                                                    indicatorColor = HisnBrandColors.TurquoiseDim,
+                                                    unselectedIconColor = HisnBrandColors.MutedText,
+                                                    unselectedTextColor = HisnBrandColors.MutedText,
+                                                ),
                                             )
                                         }
                                     }
@@ -408,17 +444,39 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .padding(innerPadding)
                                         .verticalScroll(rememberScrollState())
-                                        .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 28.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
-                                    Text(
-                                        text = stringResource(R.string.app_name),
-                                        style = MaterialTheme.typography.headlineMedium,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.home_subtitle),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
+                                    if (selectedTab != HisnTab.SHIELD) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            HisnShieldEmblem(
+                                                size = 38.dp,
+                                                isFortress = uiState.isFortress,
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(
+                                                        if (selectedTab == HisnTab.RECOVERY) {
+                                                            R.string.nav_tab_recovery
+                                                        } else {
+                                                            R.string.nav_tab_companion
+                                                        },
+                                                    ),
+                                                    style = MaterialTheme.typography.headlineSmall,
+                                                    color = HisnBrandColors.PureWhite,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.home_subtitle),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = HisnBrandColors.MutedText,
+                                                )
+                                            }
+                                        }
+                                    }
 
                                     when (selectedTab) {
                                         HisnTab.SHIELD -> {
@@ -663,6 +721,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
     }

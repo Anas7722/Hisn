@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### توحيد الهوية البصرية الفاخرة واللغة العربية RTL ودمج مراجعات المرحلة 1 (UI Brand Theme & PR Integration)
+- دمج كافة طلبات الدمج المفتوحة الخاصة بتحصينات ومراجعات المرحلة 1 والدرع البصري ومؤقت التبريد وأداة التفعيل وCI في الفرع الرئيسي `main` (#17, #18, #19, #20).
+- استعادة وتطبيق نظام التصميم الرسمي `HisnTheme` و`HisnUiComponents` (`Deep Navy #1F2D3F`، `Turquoise #13DCC1`، `Premium Gold #C6A15B`، `Pure White #FFFFFF`) مع السمة الليلية الداكنة (`#0F1722`) في `themes.xml`.
+- فرض اللغة العربية الفصحى واتجاه `RTL` افتراضياً عبر `attachBaseContext` و`LocalLayoutDirection = LayoutDirection.Rtl` في `MainActivity` مع توحيد الهوية البصرية عبر جميع شاشات المرحلتين 1 و2 (`HisnHomeScreen`, `EmergencyRescueScreen`, `RecoveryTabScreen`, `TawbahFlowScreen`, `CompanionTabScreen`).
+
 ### المرحلة 2 — الطبقة السلوكية والإيمانية والرفيق الصامت (Behavioral & Recovery Layer)
 - تشفير قاعدة البيانات المحلية بالكامل في `:core-data` عبر `Room + SQLCipher + EncryptedSharedPreferences (Android Keystore)` المتوافقة مع Android 8.0–15 (`API 26–35`) مع اختبارات Robolectric واختبار أداة حقيقي على الجهاز (`SqlCipherOnDeviceEncryptionTest`) يثبت غياب أي نص صريح أو ترويسة `SQLite` على القرص (#22).
 - تنفيذ مؤشر «نسبة النقاء» المرن `PurityScoreCalculator` (نوافذ 30 و90 يوماً دون تصفير الإنجاز التراكمي عند الزلة — `FR-08`) وخريطة المحفزات المحلية السريعة (<5 ثوانٍ) `TriggerMapEngine` مع توصيات استباقية محلية (`FR-09`) وحفظهما عبر `PurityAndTriggerRepository` (#23).
