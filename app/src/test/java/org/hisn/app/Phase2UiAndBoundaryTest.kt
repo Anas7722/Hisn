@@ -2,6 +2,7 @@ package org.hisn.app
 
 import org.hisn.app.ui.labelRes
 import org.hisn.app.ui.resolveLabel
+import org.hisn.app.ui.theme.HisnBrandColors
 import org.hisn.recovery.domain.DefaultDopaminePreset
 import org.hisn.recovery.domain.DopamineAlternativeItem
 import org.hisn.recovery.domain.DopamineCategory
@@ -48,6 +49,36 @@ class Phase2UiAndBoundaryTest {
             sortOrder = 1,
         )
         assertEquals("قراءة أذكار الصباح", custom.resolveLabel { "fallback" })
+    }
+
+    @Test
+    fun `brand theme and badge resources are wired across Phases 1 and 2`() {
+        assertEquals(0xFF1F2D3FL, HisnBrandColors.DeepNavy.value.toLong() ushr 32)
+        assertEquals(0xFF13DCC1L, HisnBrandColors.Turquoise.value.toLong() ushr 32)
+        assertEquals(0xFFC6A15BL, HisnBrandColors.PremiumGold.value.toLong() ushr 32)
+        assertEquals(0xFFFFFFFFL, HisnBrandColors.PureWhite.value.toLong() ushr 32)
+
+        val badgeAndMetricIds = listOf(
+            R.string.tier_fortress_short,
+            R.string.privacy_zero_cloud_short,
+            R.string.badge_active,
+            R.string.badge_inactive,
+            R.string.badge_standby,
+            R.string.badge_locked,
+            R.string.badge_ready,
+            R.string.badge_scheduled,
+            R.string.badge_hardened,
+            R.string.badge_alert,
+            R.string.badge_paired,
+            R.string.badge_unpaired,
+            R.string.badge_audited_69b,
+            R.string.metric_blocked_label,
+            R.string.metric_doh_label,
+            R.string.metric_safesearch_label,
+            R.string.purity_30d_ring_label,
+            R.string.purity_90d_ring_label,
+        )
+        assertTrue(badgeAndMetricIds.all { it != 0 })
     }
 
     @Test
