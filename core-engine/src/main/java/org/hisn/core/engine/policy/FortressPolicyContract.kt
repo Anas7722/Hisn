@@ -26,9 +26,27 @@ data class FortressPolicyStatus(
             isSafeBootDisallowed &&
             isProfileIsolationEnforced &&
             isUninstallBlocked &&
+            isAlwaysOnVpnEnforced &&
+            isVpnLockdownEnforced &&
             isDateTimeConfigDisallowed &&
+            isDebuggingDisallowed &&
             isUnknownSourcesDisallowed &&
             isVpnConfigDisallowed
+}
+
+/**
+ * Single source of truth for Android system Daltonizer (monochrome grayscale) Secure Settings keys.
+ */
+object DaltonizerSettings {
+    const val SETTING_DALTONIZER_ENABLED: String = "accessibility_display_daltonizer_enabled"
+    const val SETTING_DALTONIZER_MODE: String = "accessibility_display_daltonizer"
+    const val DALTONIZER_MONOCHROMACY: Int = 0
+
+    fun isMonochromeActive(context: Context): Boolean = runCatching {
+        val resolver = context.applicationContext.contentResolver
+        android.provider.Settings.Secure.getInt(resolver, SETTING_DALTONIZER_ENABLED, 0) == 1 &&
+            android.provider.Settings.Secure.getInt(resolver, SETTING_DALTONIZER_MODE, -1) == DALTONIZER_MONOCHROMACY
+    }.getOrDefault(false)
 }
 
 sealed interface PolicyApplyResult {
