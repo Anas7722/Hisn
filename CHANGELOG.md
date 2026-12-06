@@ -12,6 +12,12 @@
 - ربط كافة ميزات المرحلة 2 بواجهة `Jetpack Compose RTL` عربية/إنجليزية في `:app` (`RecoveryTabScreen`, `TawbahFlowScreen`, `CompanionTabScreen`, ودمج بدائل الدوبامين داخل شاشة الإنقاذ الفوري 90 ثانية) مع تغليف `HisnRecoveryVault` واختبارات الحدود المعمارية (#26).
 - التحقق العملي الحي على محاكي أندرويد (`API 29`) من تشفير `hisn_encrypted.db` على القرص، واجتياز `SqlCipherOnDeviceEncryptionTest` و`ZeroKnowledgePacketAuditTest` وتدفقات الواجهة الحية (#27).
 
+### تحصينات البنية التحتية، النشر، والتحقق الآلي (Provisioner, CI & Verification)
+- تحصين أداة `tools/hisn-provisioner`: منع تمرير مسارات تبدأ بـ `-` إلى `adb install` (`--apk` و`validate_apk_path`)، وحفظ قيود `Global/Device Owner` من التصفير عند ظهور `Local restrictions: =false`، وتحسين قابلية إعادة التشغيل الآمن دون الاعتماد على `WRITE_SECURE_SETTINGS`، مع استعادة اختبارات الفشل وعزل الملفات المؤقتة.
+- تقوية مسار `.github/workflows/android-ci.yml`: تشغيل `verify_repo_docs.py` و`cargo test` وتصحيح فحص `aapt2 dump xmltree` ليتحقق بدقة من `android:testOnly="false"` بصيغتي النص والهكس (`0x0`).
+- تحديث المحلل المعجمي في `scripts/verify_repo_docs.py` للاحتفاظ بالتعابير البرمجية داخل قوالب السلاسل النصية (`${...}`) عند فحص حظر ساعة النظام (`ADR-005`).
+- عزل قواعد R8/ProGuard الخاصة بنكهة `fortress` في `core-engine/src/fortress/consumer-rules.pro` بدلاً من `:app`، ومواءمة نص معيار الخروج للمرحلة 0 في `docs/ROADMAP.md`.
+
 ### المرحلة 1 — النسخة الأولية الصلبة: الدرع ومؤقت التبريد (MVP — The Shield)
 - استكمال كافة سياسات `Fortress Mode` المتوافقة مع Android 8.0–15 (`API 26–35`): إغلاق الوضع الآمن (`DISALLOW_SAFE_BOOT`)، منع الحذف (`setUninstallBlocked`)، فرض `Always-On VPN + Lockdown` (مع بديل `API 26–28`)، منع تعديل الوقت (`DISALLOW_CONFIG_DATE_TIME`)، منع `USB Debugging` والمصادر غير المعروفة وعزل الملفات و`Private Space`، وإضافة كاشف التلاعب `TamperDetector` بإشارات عديمة المعرفة (`Zero-Knowledge`) (#11).
 - تنفيذ محرك مؤقت التبريد الدائم `CooldownLockManager` (24–72 ساعة) المعتمد حصراً على الساعة التصاعدية (`elapsedRealtime` + `BOOT_COUNT`) دون أي ساعة نظام (`No Wall-Clock Locks`) مع حفظ محلي ومقاومة تقديم الساعة وإعادة التشغيل والعمل بدون إنترنت (#12).
