@@ -31,8 +31,8 @@
     <string name="spike_apply_button">Apply Full Fortress Policies</string>
     <string name="spike_refresh_button">Refresh Status</string>
     <string name="spike_applied_feedback">Fortress policies applied successfully.</string>
-    <string name="spike_partial_feedback">Applied %1$d policies, but %2$d failed on this device ROM.</string>
-    <string name="spike_failed_feedback">Failed to apply policies. Check device policy permissions.</string>
+    <string name="spike_partial_feedback">Applied %1$d policies, but %2$d failed: %3$s</string>
+    <string name="spike_failed_feedback">Failed to apply policies: %1$s</string>
     <string name="spike_not_owner_feedback">Activate Device Owner via hisn-provisioner first.</string>
 
     <!-- Local VPN Network Shield -->
@@ -43,31 +43,41 @@
     <string name="vpn_start_button">Start Network Shield</string>
     <string name="vpn_stop_button">Stop Shield</string>
 
-    <!-- Universal Grayscale Shield -->
-    <string name="card_grayscale_title">Vision Shield — Universal Grayscale</string>
-    <string name="grayscale_subtitle" formatted="false">Works 100% offline on any app (YouTube, TikTok, Gallery, local video players)</string>
-    <string name="grayscale_status_system" formatted="false">Active system-wide via hardware monochrome (&lt; 1% battery)</string>
-    <string name="grayscale_status_fallback">Active in Standard ColorMatrix mode</string>
+    <!-- Universal Grayscale Shield (HaramBlur-style Media Masking) -->
+    <string name="card_grayscale_title">Vision Shield — Targeted Media Grayscale</string>
+    <string name="grayscale_subtitle" formatted="false">Works 100% offline across any app (YouTube, TikTok, Gallery, local players) by masking detected images and videos in neutral gray while keeping text and UI readable</string>
+    <string name="grayscale_status_media_mask_active">Active on images and video players (UI text &amp; menus stay normal)</string>
+    <string name="grayscale_status_needs_setup">Accessibility permission required — enable Hisn Vision Shield in Android Accessibility Settings.</string>
     <string name="grayscale_status_off">Inactive</string>
-    <string name="grayscale_enable_button">Enable Grayscale</string>
-    <string name="grayscale_disable_button">Disable Grayscale</string>
+    <string name="grayscale_enable_button">Enable Media Grayscale</string>
+    <string name="grayscale_open_accessibility_button">Open Accessibility Settings</string>
+    <string name="grayscale_disable_button">Disable Media Grayscale</string>
 
     <!-- Cooldown Lock -->
     <string name="card_cooldown_title">Anti-Tamper Cooldown Lock (24–72h)</string>
     <string name="cooldown_idle_status">No protection-weakening request pending.</string>
+    <string name="cooldown_mod_window_active_format">Approved modification window active — Remaining: %1$d min.</string>
     <string name="cooldown_locked_format">Cooldown active — Remaining: %1$dh %2$dm (Monotonic Clock)</string>
-    <string name="cooldown_tamper_warning">Warning: Clock or boot tamper detected — lock preserved.</string>
-    <string name="cooldown_ready_status">Cooldown complete — request is now eligible.</string>
-    <string name="cooldown_start_24h_button">Request Unlock (24h Cooldown)</string>
+    <string name="cooldown_tamper_warning">Warning: Clock or boot tamper detected — lock preserved and cannot be cleared.</string>
+    <string name="cooldown_ready_status">Cooldown complete — execute the approved change or cancel to stay protected.</string>
+    <string name="cooldown_execute_button">Apply Approved Change</string>
+    <string name="cooldown_start_24h_button">Request Change Window (24h Cooldown)</string>
     <string name="cooldown_cancel_button">Cancel &amp; Stay Protected</string>
 
     <!-- Scheduled Lockdown -->
     <string name="card_lockdown_title">Scheduled Dark-Hours Lockdown (23:30 – 05:30)</string>
-    <string name="lockdown_active_now">Dark-hours lockdown is active now — essential apps (Phone, Quran) remain available.</string>
-    <string name="lockdown_scheduled_standby">Scheduled automatically for 23:30 – 05:30 with essential apps allowlisted.</string>
+    <string name="lockdown_active_enforced_format">Dark-hours lockdown active — %1$d selected apps suspended while Phone, Keyboards &amp; Quran stay available.</string>
+    <string name="lockdown_active_advisory">Dark-hours window active (advisory mode — suspending selected apps requires Fortress Device Owner).</string>
+    <string name="lockdown_no_apps_selected">Enabled — no apps selected yet (no apps are ever suspended without your explicit opt-in).</string>
+    <string name="lockdown_scheduled_standby_format">Scheduled automatically for 23:30 – 05:30 for %1$d opted-in apps.</string>
     <string name="lockdown_disabled">Disabled</string>
     <string name="lockdown_toggle_enable">Enable Night Lockdown</string>
-    <string name="lockdown_toggle_disable">Disable Schedule</string>
+    <string name="lockdown_toggle_disable">Disable Schedule (Cooldown)</string>
+    <string name="lockdown_select_apps_button">Select Apps (%1$d)</string>
+    <string name="lockdown_select_apps_title">Select Apps for Night Lockdown</string>
+    <string name="lockdown_select_apps_hint">Adding apps is immediate. Keyboards, Phone, Settings, and Quran apps are always protected. Removal requires cooldown.</string>
+    <string name="lockdown_no_selectable_apps">No selectable apps found.</string>
+    <string name="dialog_done_button">Done</string>
 
     <!-- 90-Second Emergency Rescue -->
     <string name="rescue_banner_title">Emergency — 90-Second Rescue Protocol</string>
@@ -81,7 +91,9 @@
     <string name="rescue_phase_hold">Hold gently (%1$d s)</string>
     <string name="rescue_phase_exhale">Exhale slowly (%1$d s)</string>
     <string name="rescue_steps_progress_format">Steps completed: %1$d / %2$d</string>
-    <string name="rescue_add_step_button">Log Step (+1)</string>
+    <string name="rescue_steps_sensor_active">Motion step sensor active — walk now to count steps automatically.</string>
+    <string name="rescue_add_step_button">Log Step (+1) — No-sensor fallback</string>
+    <string name="rescue_locked_until_complete">Complete the protocol first to break the wave safely.</string>
     <string name="rescue_completed_message">Well done! You broke the dopamine wave with steadiness.</string>
     <string name="rescue_close_button">Return to Hisn</string>
 

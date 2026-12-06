@@ -17,6 +17,19 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="org.hisn.core.engine.lockdown.HisnLockdownReceiver"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.hisn.core.engine.lockdown.ACTION_EVALUATE_LOCKDOWN" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="org.hisn.core.engine.vpn.HisnVpnService"
             android:exported="true"

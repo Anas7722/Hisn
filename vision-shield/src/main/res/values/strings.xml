@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hisn_vision_service_label">Hisn Vision Shield (Media Grayscale)</string>
+    <string name="hisn_vision_service_description">Detects images and video players locally in memory and masks them with calm neutral grayscale overlays without storing or transmitting any screen data.</string>
+</resources>
