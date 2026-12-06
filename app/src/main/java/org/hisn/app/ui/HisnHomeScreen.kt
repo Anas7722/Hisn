@@ -17,7 +17,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +43,7 @@ import org.hisn.vision.shield.GrayscaleActivationMode
 fun HisnHomeScreen(
     uiState: ShieldUiState,
     vpnState: VpnShieldState,
+    purityPercentOverride: Int? = null,
     onStartRescue: () -> Unit,
     onToggleVpn: () -> Unit,
     onToggleGrayscale: () -> Unit,
@@ -50,6 +51,7 @@ fun HisnHomeScreen(
     onStartCooldown24h: () -> Unit,
     onCancelCooldown: () -> Unit,
     onExecuteApprovedCooldown: () -> Unit,
+    onVerifyCompanionApprovalAndExecute: ((String) -> Unit)? = null,
     onToggleLockdown: () -> Unit,
     onToggleLockdownApp: (String) -> Unit,
     onApplyPolicies: () -> Unit,
@@ -107,23 +109,10 @@ fun HisnHomeScreen(
         )
     }
 
-    Scaffold { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineMedium,
-            )
-            Text(
-                text = stringResource(R.string.home_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
 
             // 1. 90-Second Emergency Rescue Banner
             Card(
@@ -245,6 +234,7 @@ fun HisnHomeScreen(
             }
 
             // 4. Anti-Tamper Cooldown Lock Card
+            var approvalCodeInput by remember { mutableStateOf("") }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -283,6 +273,12 @@ fun HisnHomeScreen(
                                 text = stringResource(R.string.cooldown_locked_format, hours, minutes),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
+                            if (uiState.requireCompanionApproval && uiState.activeChallengeId > 0) {
+                                Text(
+                                    text = stringResource(R.string.cooldown_challenge_format, uiState.activeChallengeId),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             if (cooldownStatus.tamperDetected) {
                                 Text(
                                     text = stringResource(R.string.cooldown_tamper_warning),
@@ -299,15 +295,48 @@ fun HisnHomeScreen(
                                 text = stringResource(R.string.cooldown_ready_status),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
+                            if (uiState.requireCompanionApproval && uiState.activeChallengeId > 0) {
+                                Text(
+                                    text = stringResource(R.string.cooldown_challenge_format, uiState.activeChallengeId),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                OutlinedTextField(
+                                    value = approvalCodeInput,
+                                    onValueChange = { approvalCodeInput = it },
+                                    placeholder = { Text(text = stringResource(R.string.cooldown_approval_code_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = onExecuteApprovedCooldown) {
-                                    Text(text = stringResource(R.string.cooldown_execute_button))
+                                Button(
+                                    onClick = {
+                                        if (uiState.requireCompanionApproval && onVerifyCompanionApprovalAndExecute != null) {
+                                            onVerifyCompanionApprovalAndExecute(approvalCodeInput)
+                                        } else {
+                                            onExecuteApprovedCooldown()
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        text = if (uiState.requireCompanionApproval) {
+                                            stringResource(R.string.cooldown_verify_unlock_button)
+                                        } else {
+                                            stringResource(R.string.cooldown_execute_button)
+                                        },
+                                    )
                                 }
                                 OutlinedButton(onClick = onCancelCooldown) {
                                     Text(text = stringResource(R.string.cooldown_cancel_button))
                                 }
                             }
                         }
+                    }
+                    if (uiState.cooldownUnlockMessageRes != null) {
+                        Text(
+                            text = stringResource(uiState.cooldownUnlockMessageRes),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
@@ -392,10 +421,12 @@ fun HisnHomeScreen(
 
             InfoCard(
                 title = stringResource(R.string.card_purity_title),
-                value = stringResource(R.string.purity_score_format, uiState.purityPercent),
+                value = stringResource(
+                    R.string.purity_score_format,
+                    purityPercentOverride ?: uiState.purityPercent,
+                ),
             )
         }
-    }
 }
 
 @Composable

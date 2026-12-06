@@ -96,4 +96,142 @@
     <string name="rescue_locked_until_complete">Complete the protocol first to break the wave safely.</string>
     <string name="rescue_completed_message">Well done! You broke the dopamine wave with steadiness.</string>
     <string name="rescue_close_button">Return to Hisn</string>
+
+    <!-- Bottom Navigation Tabs -->
+    <string name="nav_tab_shield">Shield</string>
+    <string name="nav_tab_recovery">Recovery</string>
+    <string name="nav_tab_companion">Companion</string>
+
+    <!-- Cooldown Companion Approval -->
+    <string name="cooldown_challenge_format">Companion Approval Challenge ID: %1$d</string>
+    <string name="cooldown_approval_code_label">6-digit Companion Approval Code</string>
+    <string name="cooldown_verify_unlock_button">Verify &amp; Apply Request</string>
+    <string name="cooldown_unlock_success">Request verified and applied safely.</string>
+    <string name="cooldown_unlock_invalid_code">Invalid approval code — stay protected and confirm with your companion.</string>
+    <string name="cooldown_unlock_code_required">Enter the 6-digit code from your Silent Companion first.</string>
+
+    <!-- Phase 2: Rolling Purity Score (FR-08) -->
+    <string name="recovery_db_loading">Unlocking encrypted local vault...</string>
+    <string name="card_purity_rolling_title">Compassionate Purity Score (FR-08)</string>
+    <string name="purity_30_90_format">30 Days: %1$d%% (%2$d/%3$d) | 90 Days: %4$d%% (%5$d/%6$d)</string>
+    <string name="purity_urges_overcome_format">Urges overcome: %1$d</string>
+    <string name="purity_tier_steady">Steady progress — keep guarding your heart and eyes.</string>
+    <string name="purity_tier_recovering">Recovering strongly — slips never erase your past clean days.</string>
+    <string name="purity_tier_building">Building momentum — every resisted urge strengthens your resolve.</string>
+    <string name="purity_tier_fresh">Fresh start — begin today with serenity and reliance on Allah.</string>
+    <string name="purity_log_clean_day_button">Log Clean Day</string>
+    <string name="purity_log_urge_button">Overcame Urge (+1)</string>
+    <string name="purity_open_tawbah_button">Had a Slip? Start Practical Tawbah</string>
+
+    <!-- Phase 2: Local Trigger Map (FR-09) -->
+    <string name="card_trigger_map_title">Local Trigger Map (&lt; 5s Check-In)</string>
+    <string name="trigger_map_subtitle">100% on-device encrypted log to spot weak hours before a slip.</string>
+    <string name="trigger_emotion_label">Feeling now</string>
+    <string name="trigger_source_label">Trigger source</string>
+    <string name="trigger_outcome_label">Outcome</string>
+    <string name="trigger_save_button">Save Check-In Locally</string>
+    <string name="trigger_saved_feedback">Trigger check-in saved inside SQLCipher vault.</string>
+    <string name="trigger_insights_summary_format">Logged: %1$d | Resistance rate: %2$d%%</string>
+    <string name="trigger_recommendations_title">Proactive Local Recommendations</string>
+    <string name="trigger_apply_action_button">Apply</string>
+
+    <string name="emotion_loneliness">Loneliness</string>
+    <string name="emotion_boredom">Boredom</string>
+    <string name="emotion_stress">Stress</string>
+    <string name="emotion_fatigue">Fatigue</string>
+    <string name="emotion_anger">Anger</string>
+    <string name="emotion_sadness">Sadness</string>
+    <string name="emotion_insomnia">Insomnia</string>
+
+    <string name="source_short_video">Short Videos</string>
+    <string name="source_social_media">Social Media</string>
+    <string name="source_messaging">Messaging App</string>
+    <string name="source_web_browser">Web Browser</string>
+    <string name="source_local_media">Local Media</string>
+    <string name="source_late_night_idle">Late Night Idle</string>
+
+    <string name="outcome_urge_overcome">Overcame Urge</string>
+    <string name="outcome_used_rescue">Used 90s Rescue</string>
+    <string name="outcome_slip_occurred">Slip Occurred</string>
+
+    <string name="rec_dark_hours">Enable Scheduled Dark-Hours Lockdown (23:30–05:30)</string>
+    <string name="rec_grayscale">Enable Universal Offline Grayscale Shield</string>
+    <string name="rec_dopamine">Prepare Personal Dopamine Alternatives</string>
+    <string name="rec_rescue_breathing">Use 90s 4-7-8 Breathing on Stress Waves</string>
+    <string name="rec_network_shield">Keep Local VPN DNS/SNI Shield Active</string>
+
+    <!-- Phase 2: Personal Dopamine Alternatives (FR-10) -->
+    <string name="card_dopamine_title">Personal Dopamine Alternatives (FR-10)</string>
+    <string name="dopamine_subtitle">Prepared in clarity to appear immediately during Emergency Rescue.</string>
+    <string name="dopamine_custom_hint">Add a healthy alternative (e.g., Read 2 pages of Quran)</string>
+    <string name="dopamine_add_button">Add</string>
+    <string name="dopamine_delete_button">Remove</string>
+    <string name="dopamine_used_count_format">Used %1$d times</string>
+    <string name="rescue_alternatives_title">Your Ready Dopamine Alternatives</string>
+    <string name="rescue_alternative_used_button">I Did This</string>
+
+    <string name="preset_quran">Recite 2 pages of the Noble Quran</string>
+    <string name="preset_wudu">Make Wudu and pray 2 calm Rak\'ahs</string>
+    <string name="preset_walk">Walk briskly for 5 minutes away from screens</string>
+    <string name="preset_call_friend">Call or visit a trusted friend</string>
+    <string name="preset_cold_water">Splash cold water and leave the room</string>
+    <string name="preset_dhikr">Dhikr and calm Istighfar for 2 minutes</string>
+
+    <!-- Phase 2: Practical Post-Slip Tawbah Flow (FR-11) -->
+    <string name="tawbah_screen_title">Practical Tawbah Flow</string>
+    <string name="tawbah_step_1_title">1. Separate the Sin from Your Identity</string>
+    <string name="tawbah_step_1_body">A slip is a stumble on the path, not who you are. Allah loves those who constantly turn back to Him. Do not despair and do not abandon your shield.</string>
+    <string name="tawbah_continue_button">I Acknowledge &amp; Continue</string>
+    <string name="tawbah_step_2_title">2. Renew Wudu &amp; Two Rak\'ahs of Repentance</string>
+    <string name="tawbah_step_2_body">Stand calmly, make Wudu, and pray two Rak\'ahs of Tawbah with sincere resolve to leave forbidden content behind.</string>
+    <string name="tawbah_prayed_checkbox">I prayed (or commit right now to pray) two Rak\'ahs of Tawbah</string>
+    <string name="tawbah_step_next_button">Next: Close the Gap</string>
+    <string name="tawbah_step_3_title">3. What security gap did the slip enter through so we close it now?</string>
+    <string name="tawbah_step_4_title">4. Immediate Gap Closure</string>
+    <string name="tawbah_complete_button">Close Gap &amp; Save (Keep Progress)</string>
+    <string name="tawbah_cancel_button">Back to Recovery</string>
+
+    <string name="gap_late_night">Late-night solitude with phone</string>
+    <string name="gap_visual_feed">Visual feeds (short videos / social media)</string>
+    <string name="gap_unfiltered_browser">Unfiltered browser or disabled VPN</string>
+    <string name="gap_weakened_shield">Weakened protection or shortened lock</string>
+    <string name="gap_emotional_exhaustion">Emotional exhaustion / stress</string>
+    <string name="gap_boredom">Sudden boredom without alternatives</string>
+
+    <string name="closure_dark_hours">Activate Dark-Hours Lockdown (23:30–05:30)</string>
+    <string name="closure_grayscale">Activate Universal Grayscale Shield</string>
+    <string name="closure_network_shield">Activate Local Network Shield (VPN)</string>
+    <string name="closure_cooldown">Enforce 24–72h Cooldown Protection</string>
+    <string name="closure_rescue_rest">Open 90s Rescue &amp; Rest Offline</string>
+    <string name="closure_dopamine">Prepare New Dopamine Alternatives</string>
+
+    <!-- Phase 2: Zero-Knowledge Silent Companion (FR-12, ADR-006) -->
+    <string name="card_companion_pairing_title">Silent Companion — Zero-Knowledge E2EE</string>
+    <string name="companion_privacy_note">Zero domains, apps, text, or images ever leave your device. Only fixed 69-byte encrypted symbolic frames are generated.</string>
+    <string name="companion_paired_status_format">Paired (Fingerprint: %1$s)</string>
+    <string name="companion_unpaired_status">Not paired yet</string>
+    <string name="companion_generate_pair_button">Generate Pairing Code</string>
+    <string name="companion_pair_code_display_format">Share privately: %1$s</string>
+    <string name="companion_copy_code_button">Copy Code</string>
+    <string name="companion_paste_pair_hint">Paste companion pairing code (HISN-PAIR-V1:...)</string>
+    <string name="companion_pair_button">Pair with Code</string>
+    <string name="companion_unpair_button">Unpair</string>
+    <string name="companion_require_approval_label">Require Companion 6-digit approval code to finish Cooldown unlock</string>
+
+    <string name="card_companion_signals_title">Send Zero-Knowledge Symbolic Signal</string>
+    <string name="signal_sos_button">Emergency SOS</string>
+    <string name="signal_unlock_req_button">Approval Request</string>
+    <string name="signal_dua_button">Dua &amp; Encouragement</string>
+    <string name="signal_tamper_button">Tamper Alert</string>
+    <string name="companion_packet_audit_format">Packet Audit PASSED — %1$d bytes encrypted | 0 domains | 0 images | 0 text leaks</string>
+    <string name="companion_generated_token_format">Encrypted token (%1$s): %2$s</string>
+    <string name="companion_challenge_generated_format">Challenge ID: %1$d</string>
+    <string name="companion_copy_token_button">Copy Encrypted Token</string>
+
+    <string name="card_companion_decoder_title">Companion Receiver — Decrypt Token &amp; Issue Code</string>
+    <string name="companion_incoming_token_hint">Paste encrypted token (HISN-ZK1:...)</string>
+    <string name="companion_decrypt_button">Decrypt Symbolic Signal</string>
+    <string name="companion_decoded_result_format">Signal: %1$s | Seq #%2$d</string>
+    <string name="companion_issued_code_format">6-Digit Approval Code for Challenge #%1$d: %2$s</string>
+    <string name="companion_error_format">Operation failed: %1$s</string>
 </resources>

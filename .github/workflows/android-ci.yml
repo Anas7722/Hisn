@@ -26,17 +26,36 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify repository docs and invariants
+        run: python3 scripts/verify_repo_docs.py
+
+      - name: Run Hisn Provisioner CLI tests
+        run: cargo test --manifest-path tools/hisn-provisioner/Cargo.toml
+
       - name: Build Standard and Fortress Debug & Release APKs
         run: ./gradlew assembleStandardDebug assembleFortressDebug assembleStandardRelease assembleFortressRelease --no-daemon
 
-      - name: Verify android:testOnly="false" in Fortress Release merged manifest
+      - name: Verify android:testOnly="false" in compiled Standard & Fortress Release APKs via aapt2
         run: |
-          MANIFEST="app/build/intermediates/merged_manifest/fortressRelease/processFortressReleaseMainManifest/AndroidManifest.xml"
-          test -f "$MANIFEST"
-          grep -q 'android:testOnly="false"' "$MANIFEST"
+          AAPT2="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
+          test -x "$AAPT2"
+          for FLAVOR in standard fortress; do
+            APK="$(find "app/build/outputs/apk/${FLAVOR}/release" -name "*.apk" | head -n 1)"
+            test -f "$APK"
+            TREE="$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK")"
+            if echo "$TREE" | grep -Eq 'android:testOnly[^=]*=(\(type 0x12\))?(true|0xffffffff)\b'; then
+              echo "ERROR: ${FLAVOR}Release APK has android:testOnly=true!" >&2
+              exit 1
+            fi
+            if ! echo "$TREE" | grep -Eq 'android:testOnly[^=]*=(\(type 0x12\))?(false|0x0)\b'; then
+              echo "ERROR: ${FLAVOR}Release APK does not explicitly declare android:testOnly=false!" >&2
+              exit 1
+            fi
+            echo "OK: Verified android:testOnly=false in $APK"
+          done
 
       - name: Run Unit & Robolectric Tests across all modules
         run: ./gradlew test --no-daemon
 
-      - name: Run Android Lint (minSdk 26 / targetSdk 35)
-        run: ./gradlew lintStandardDebug lintFortressDebug --no-daemon
+      - name: Run Android Lint across all modules and variants (minSdk 26 / targetSdk 35)
+        run: ./gradlew lint --no-daemon

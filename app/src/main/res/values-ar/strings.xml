@@ -96,4 +96,142 @@
     <string name="rescue_locked_until_complete">أكمل البروتوكول أولاً لكسر الموجة بأمان.</string>
     <string name="rescue_completed_message">أحسنت! تجاوزت موجة الدوبامين بنجاح وثبات.</string>
     <string name="rescue_close_button">العودة إلى حِصن</string>
+
+    <!-- Bottom Navigation Tabs -->
+    <string name="nav_tab_shield">الدرع</string>
+    <string name="nav_tab_recovery">التعافي</string>
+    <string name="nav_tab_companion">الرفيق</string>
+
+    <!-- Cooldown Companion Approval -->
+    <string name="cooldown_challenge_format">معرّف طلب موافقة الرفيق: %1$d</string>
+    <string name="cooldown_approval_code_label">رمز موافقة الرفيق (6 أرقام)</string>
+    <string name="cooldown_verify_unlock_button">تحقق وتنفيذ الطلب</string>
+    <string name="cooldown_unlock_success">تم التحقق من موافقة الرفيق وتنفيذ الطلب بأمان.</string>
+    <string name="cooldown_unlock_invalid_code">رمز الموافقة غير صحيح — ابقَ محمياً وتأكد من رفيقك.</string>
+    <string name="cooldown_unlock_code_required">أدخل رمز الموافقة المكوّن من 6 أرقام من رفيقك الصامت أولاً.</string>
+
+    <!-- Phase 2: Rolling Purity Score (FR-08) -->
+    <string name="recovery_db_loading">جارٍ فتح الخزنة المحلية المشفرة...</string>
+    <string name="card_purity_rolling_title">مؤشر نسبة النقاء المرن (FR-08)</string>
+    <string name="purity_30_90_format">آخر 30 يوماً: %1$d%% (%2$d/%3$d) | آخر 90 يوماً: %4$d%% (%5$d/%6$d)</string>
+    <string name="purity_urges_overcome_format">النوبات المتجاوَزة: %1$d</string>
+    <string name="purity_tier_steady">ثبات مبارك — واصل حفظ قلبك وبصرك عن المحتوى المحرم.</string>
+    <string name="purity_tier_recovering">تعافٍ قوي — الزلة العابرة لا تمحو أيامك النقية السابقة أبداً.</string>
+    <string name="purity_tier_building">تقدّم متنامٍ — كل نوبة تقاومها تقوّي إرادتك وعزيمتك.</string>
+    <string name="purity_tier_fresh">بداية مطمئنة — ابدأ يومك بالسكينة والتوكل على الله.</string>
+    <string name="purity_log_clean_day_button">تسجيل يوم نقي</string>
+    <string name="purity_log_urge_button">تجاوزت نوبة (+1)</string>
+    <string name="purity_open_tawbah_button">حصلت زلة؟ ابدأ مسار التوبة العملي</string>
+
+    <!-- Phase 2: Local Trigger Map (FR-09) -->
+    <string name="card_trigger_map_title">خريطة المحفزات المحلية (أقل من 5 ثوانٍ)</string>
+    <string name="trigger_map_subtitle">سجل محلي مشفر 100% لرصد أوقات الضعف ومعالجتها قبل الزلة.</string>
+    <string name="trigger_emotion_label">الشعور الحالي</string>
+    <string name="trigger_source_label">مصدر المحفز</string>
+    <string name="trigger_outcome_label">النتيجة</string>
+    <string name="trigger_save_button">حفظ المحفز محلياً</string>
+    <string name="trigger_saved_feedback">تم حفظ المحفز داخل قاعدة البيانات المشفرة بـ SQLCipher.</string>
+    <string name="trigger_insights_summary_format">المسجّل: %1$d | نسبة المقاومة: %2$d%%</string>
+    <string name="trigger_recommendations_title">توصيات استباقية محلية</string>
+    <string name="trigger_apply_action_button">تطبيق</string>
+
+    <string name="emotion_loneliness">الوحدة</string>
+    <string name="emotion_boredom">الملل</string>
+    <string name="emotion_stress">التوتر</string>
+    <string name="emotion_fatigue">الإرهاق</string>
+    <string name="emotion_anger">الغضب</string>
+    <string name="emotion_sadness">الحزن</string>
+    <string name="emotion_insomnia">الأرق</string>
+
+    <string name="source_short_video">مقاطع قصيرة</string>
+    <string name="source_social_media">تواصل اجتماعي</string>
+    <string name="source_messaging">تطبيق مراسلة</string>
+    <string name="source_web_browser">متصفح ويب</string>
+    <string name="source_local_media">وسائط محلية</string>
+    <string name="source_late_night_idle">فراغ السهر الليلي</string>
+
+    <string name="outcome_urge_overcome">تجاوزت النوبة</string>
+    <string name="outcome_used_rescue">استخدمت إنقاذ 90ث</string>
+    <string name="outcome_slip_occurred">وقعت زلة</string>
+
+    <string name="rec_dark_hours">تفعيل قفل النوافذ المظلمة (23:30–05:30)</string>
+    <string name="rec_grayscale">تفعيل الدرع البصري (الوضع الرمادي الشامل)</string>
+    <string name="rec_dopamine">تجهيز قائمة بدائل الدوبامين الشخصية</string>
+    <string name="rec_rescue_breathing">استخدام تنفس 4-7-8 عند موجات التوتر</string>
+    <string name="rec_network_shield">إبقاء الدرع الشبكي المحلي (DNS/SNI) مفعّلاً</string>
+
+    <!-- Phase 2: Personal Dopamine Alternatives (FR-10) -->
+    <string name="card_dopamine_title">قائمة بدائل الدوبامين الشخصية (FR-10)</string>
+    <string name="dopamine_subtitle">تُجهّز في لحظات الصفاء لتظهر لك فوراً عند الضغط على زر الإنقاذ.</string>
+    <string name="dopamine_custom_hint">أضف بديلاً صحياً (مثلاً: قراءة صفحتين من المصحف)</string>
+    <string name="dopamine_add_button">إضافة</string>
+    <string name="dopamine_delete_button">حذف</string>
+    <string name="dopamine_used_count_format">استُخدم %1$d مرة</string>
+    <string name="rescue_alternatives_title">بدائل الدوبامين الجاهزة لك الآن</string>
+    <string name="rescue_alternative_used_button">أنجزته</string>
+
+    <string name="preset_quran">قراءة صفحتين من القرآن الكريم</string>
+    <string name="preset_wudu">الوضوء وصلاة ركعتين بهدوء</string>
+    <string name="preset_walk">المشي السريع 5 دقائق بعيداً عن الشاشات</string>
+    <string name="preset_call_friend">الاتصال بصديق صالح أو زيارته</string>
+    <string name="preset_cold_water">غسل الوجه بماء بارد ومغادرة الغرفة</string>
+    <string name="preset_dhikr">ذكر الله والاستغفار الهادئ لدقيقتين</string>
+
+    <!-- Phase 2: Practical Post-Slip Tawbah Flow (FR-11) -->
+    <string name="tawbah_screen_title">مسار ما بعد الزلة — فقه التوبة العملي</string>
+    <string name="tawbah_step_1_title">1. افصل بين «الذنب» و«هويتك»</string>
+    <string name="tawbah_step_1_body">الزلة عثرة في الطريق وليست حقيقتك؛ الله يحب التوابين المتطهرين. لا تقنط ولا تكسر درعك بيدك، وانهض الآن بسكينة.</string>
+    <string name="tawbah_continue_button">استوعبت وأكمل المسار</string>
+    <string name="tawbah_step_2_title">2. تجديد الوضوء وركعتا التوبة</string>
+    <string name="tawbah_step_2_body">قم توضأ بهدوء وصلِّ ركعتي التوبة صادقاً في ترك المحتوى المحرم والرجوع إلى الله.</string>
+    <string name="tawbah_prayed_checkbox">صلّيت (أو أعزم الآن على صلاة) ركعتي التوبة</string>
+    <string name="tawbah_step_next_button">التالي: إغلاق الثغرة</string>
+    <string name="tawbah_step_3_title">3. ما الثغرة التي دخلت منها لنغلقها الآن؟</string>
+    <string name="tawbah_step_4_title">4. التزام عملي بإغلاق الثغرة</string>
+    <string name="tawbah_complete_button">إغلاق الثغرة وحفظ المسار (مع بقاء تقدمك)</string>
+    <string name="tawbah_cancel_button">العودة إلى التعافي</string>
+
+    <string name="gap_late_night">الخلوة والسهر الليلي بالهاتف</string>
+    <string name="gap_visual_feed">مقاطع الفيديو والشبكات البصرية</string>
+    <string name="gap_unfiltered_browser">متصفح غير محجوب أو إيقاف الدرع الشبكي</string>
+    <string name="gap_weakened_shield">إضعاف الحماية أو تقصير مؤقت التبريد</string>
+    <string name="gap_emotional_exhaustion">إرهاق نفسي وضغط شديد</string>
+    <string name="gap_boredom">فراغ مفاجئ بلا بديل جاهز</string>
+
+    <string name="closure_dark_hours">تفعيل قفل الخلوة الليلية (23:30–05:30)</string>
+    <string name="closure_grayscale">تفعيل الدرع البصري (الوضع الرمادي)</string>
+    <string name="closure_network_shield">تشغيل الدرع الشبكي المحلي (VPN)</string>
+    <string name="closure_cooldown">تثبيت مؤقت التبريد (24–72 ساعة)</string>
+    <string name="closure_rescue_rest">بدء إنقاذ 90 ثانية والراحة بعيداً عن الهاتف</string>
+    <string name="closure_dopamine">إضافة بدائل دوبامين جديدة الآن</string>
+
+    <!-- Phase 2: Zero-Knowledge Silent Companion (FR-12, ADR-006) -->
+    <string name="card_companion_pairing_title">الرفيق الصامت — ستر تام (Zero-Knowledge E2EE)</string>
+    <string name="companion_privacy_note">لا يُرسل أي نطاق موقع أو اسم تطبيق أو نص أو صورة. تنتقل فقط إشارات رمزية مشفرة بحجم ثابت 69 بايت.</string>
+    <string name="companion_paired_status_format">مقترن (البصمة التشفيرية: %1$s)</string>
+    <string name="companion_unpaired_status">غير مقترن بعد</string>
+    <string name="companion_generate_pair_button">توليد رمز اقتران جديد</string>
+    <string name="companion_pair_code_display_format">شاركه بأمان مع رفيقك: %1$s</string>
+    <string name="companion_copy_code_button">نسخ الرمز</string>
+    <string name="companion_paste_pair_hint">ألصق رمز الاقتران من رفيقك (HISN-PAIR-V1:...)</string>
+    <string name="companion_pair_button">اقتران بالرمز</string>
+    <string name="companion_unpair_button">إلغاء الاقتران</string>
+    <string name="companion_require_approval_label">اشتراط رمز موافقة الرفيق (6 أرقام) لفك مؤقت التبريد</string>
+
+    <string name="card_companion_signals_title">إرسال إشارة رمزية عديمة المعرفة</string>
+    <string name="signal_sos_button">إشارة طوارئ</string>
+    <string name="signal_unlock_req_button">طلب موافقة فك</string>
+    <string name="signal_dua_button">دعاء وتشجيع</string>
+    <string name="signal_tamper_button">تنبيه تجاوز</string>
+    <string name="companion_packet_audit_format">تدقيق الحزمة ناجح — %1$d بايت مشفرة | 0 مواقع | 0 صور | 0 نصوص</string>
+    <string name="companion_generated_token_format">الرمز المشفر (%1$s): %2$s</string>
+    <string name="companion_challenge_generated_format">رقم التحدي: %1$d</string>
+    <string name="companion_copy_token_button">نسخ الرمز المشفر</string>
+
+    <string name="card_companion_decoder_title">وضع الرفيق — فك الإشارة وإصدار رمز الموافقة</string>
+    <string name="companion_incoming_token_hint">ألصق الإشارة المشفرة الواردة (HISN-ZK1:...)</string>
+    <string name="companion_decrypt_button">فك الإشارة الرمزية</string>
+    <string name="companion_decoded_result_format">الإشارة: %1$s | تسلسل #%2$d</string>
+    <string name="companion_issued_code_format">رمز الموافقة للتحدي #%1$d: %2$s</string>
+    <string name="companion_error_format">تعذّر التنفيذ: %1$s</string>
 </resources>
