@@ -2,4 +2,7 @@
 <resources>
     <string name="hisn_vision_service_label">Hisn Vision Shield (Media Grayscale)</string>
     <string name="hisn_vision_service_description">Detects images and video players locally in memory and masks them with calm neutral grayscale overlays without storing or transmitting any screen data.</string>
+    <string name="hisn_gender_vision_channel_name">Hisn Gender Vision Shield</string>
+    <string name="hisn_gender_vision_notif_title">Hisn Gender Vision Shield is active</string>
+    <string name="hisn_gender_vision_notif_text">Protecting your screen locally in memory (zero disk writes, 100% offline).</string>
 </resources>

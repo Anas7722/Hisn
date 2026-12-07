@@ -2,4 +2,7 @@
 <resources>
     <string name="hisn_vision_service_label">درع حِصن البصري (التعتيم الرمادي للوسائط)</string>
     <string name="hisn_vision_service_description">يرصد الصور ومشغلات الفيديو محلياً في الذاكرة ويغطيها بطبقة رمادية هادئة دون حفظ أو إرسال أي لقطة شاشة.</string>
+    <string name="hisn_gender_vision_channel_name">درع حِصن البصري الذكي حسب الجنس</string>
+    <string name="hisn_gender_vision_notif_title">الدرع البصري الذكي حسب الجنس مفعّل</string>
+    <string name="hisn_gender_vision_notif_text">يحمي شاشتك محلياً في الذاكرة فقط (دون حفظ أي ملفات وبلا إنترنت).</string>
 </resources>
