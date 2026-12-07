@@ -137,4 +137,43 @@ class ZeroKnowledgePacketAuditTest {
         val rejected = transport.sendEncryptedPacket(fakePng)
         assertTrue(rejected is RelaySendResult.AuditRejected)
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `blind relay transport rejects non-HTTPS non-loopback URLs`() {
+        HttpBlindRelayTransport(endpointUrl = "http://relay.example.com/signal")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `blind relay transport rejects URLs carrying query parameters`() {
+        HttpBlindRelayTransport(endpointUrl = "https://relay.example.com/signal?domain=leak.com")
+    }
+
+    @Test
+    fun `blind relay transport surfaces HTTP 500 errors cleanly`() {
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val serverThread = thread(start = true) {
+            server.accept().use { client ->
+                val input = client.getInputStream()
+                val buf = ByteArray(1024)
+                input.read(buf)
+                val response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                client.getOutputStream().write(response.toByteArray(StandardCharsets.US_ASCII))
+                client.getOutputStream().flush()
+            }
+        }
+        try {
+            val secret = CompanionPairingSecret.generate()
+            val packet = ZeroKnowledgePacketCodec.encrypt(secret, CompanionSignalType.EMERGENCY_SOS, 1)
+            val transport = HttpBlindRelayTransport(
+                endpointUrl = "http://127.0.0.1:$port/relay",
+                allowLoopbackHttpForTesting = true,
+            )
+            val result = transport.sendEncryptedPacket(packet)
+            serverThread.join(3_000)
+            assertEquals(RelaySendResult.Failure("HTTP 500"), result)
+        } finally {
+            server.close()
+        }
+    }
 }

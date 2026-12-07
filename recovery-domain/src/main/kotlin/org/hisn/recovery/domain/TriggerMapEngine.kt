@@ -100,23 +100,9 @@ object TriggerMapEngine {
         val slips = entries.count { it.outcome == TriggerOutcome.SLIP_OCCURRED }
         val resistancePercent = ((overcome.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
 
-        val dominantBucket = entries
-            .groupingBy { bucketForHour(it.hourOfDay) }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
-
-        val dominantEmotion = entries
-            .groupingBy { it.emotion }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
-
-        val dominantSource = entries
-            .groupingBy { it.source }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
+        val dominantBucket = selectDominant(entries) { bucketForHour(it.hourOfDay) }
+        val dominantEmotion = selectDominant(entries) { it.emotion }
+        val dominantSource = selectDominant(entries) { it.source }
 
         val recommendations = buildRecommendations(
             entries = entries,
@@ -184,5 +170,31 @@ object TriggerMapEngine {
         }
 
         return result.toList()
+    }
+
+    /**
+     * Selects the highest-frequency key; ties break deterministically toward the most recent
+     * entry (latest epochDay, then latest hourOfDay, then latest list position).
+     */
+    private fun <K> selectDominant(
+        entries: List<TriggerLogEntry>,
+        selector: (TriggerLogEntry) -> K,
+    ): K? {
+        if (entries.isEmpty()) return null
+        val counts = LinkedHashMap<K, Int>()
+        val latestOrder = HashMap<K, Long>()
+        entries.forEachIndexed { index, entry ->
+            val key = selector(entry)
+            counts[key] = (counts[key] ?: 0) + 1
+            val recency = (entry.epochDay shl 16) + (entry.hourOfDay.toLong() shl 8) + index.toLong()
+            val prev = latestOrder[key]
+            if (prev == null || recency > prev) {
+                latestOrder[key] = recency
+            }
+        }
+        return counts.entries.maxWithOrNull(
+            compareBy<Map.Entry<K, Int>> { it.value }
+                .thenBy { latestOrder[it.key] ?: Long.MIN_VALUE },
+        )?.key
     }
 }

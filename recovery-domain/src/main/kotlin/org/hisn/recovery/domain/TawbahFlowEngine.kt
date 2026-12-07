@@ -63,8 +63,10 @@ object TawbahFlowEngine {
         prayedTwoRakaat: Boolean,
     ): TawbahSessionState {
         if (state.isCompleted) return state
+        require(state.identitySeparationAcknowledged) {
+            "Identity separation step must be acknowledged first"
+        }
         return state.copy(
-            identitySeparationAcknowledged = true,
             prayedTwoRakaat = prayedTwoRakaat,
             currentStep = TawbahStep.IDENTIFY_SECURITY_GAP,
         )
@@ -75,18 +77,33 @@ object TawbahFlowEngine {
         gap: SecurityGapType,
     ): TawbahSessionState {
         if (state.isCompleted) return state
+        require(state.identitySeparationAcknowledged) {
+            "Identity separation step must be acknowledged before selecting a security gap"
+        }
         return state.copy(
-            identitySeparationAcknowledged = true,
             selectedGap = gap,
             recommendedClosure = recommendedClosureFor(gap),
             currentStep = TawbahStep.GAP_CLOSURE_COMMITMENT,
         )
     }
 
+    fun goBack(state: TawbahSessionState): TawbahSessionState {
+        if (state.isCompleted) return state
+        val previous = when (state.currentStep) {
+            TawbahStep.SEPARATE_SIN_FROM_IDENTITY -> TawbahStep.SEPARATE_SIN_FROM_IDENTITY
+            TawbahStep.RENEW_REPENTANCE_AND_WUDU -> TawbahStep.SEPARATE_SIN_FROM_IDENTITY
+            TawbahStep.IDENTIFY_SECURITY_GAP -> TawbahStep.RENEW_REPENTANCE_AND_WUDU
+            TawbahStep.GAP_CLOSURE_COMMITMENT -> TawbahStep.IDENTIFY_SECURITY_GAP
+        }
+        return state.copy(currentStep = previous)
+    }
+
     fun completeFlow(state: TawbahSessionState): TawbahSessionState {
+        require(state.identitySeparationAcknowledged) {
+            "Identity separation step must be acknowledged before completing Tawbah flow"
+        }
         require(state.selectedGap != null) { "A security gap must be selected before completing Tawbah flow" }
         return state.copy(
-            identitySeparationAcknowledged = true,
             recommendedClosure = state.recommendedClosure ?: recommendedClosureFor(state.selectedGap),
             currentStep = TawbahStep.GAP_CLOSURE_COMMITMENT,
             isCompleted = true,

@@ -119,6 +119,8 @@
     <string name="nav_tab_shield">Shield</string>
     <string name="nav_tab_recovery">Recovery</string>
     <string name="nav_tab_companion">Companion</string>
+    <string name="nav_recovery_subtitle">Compassionate purity score, trigger map, and dopamine alternatives</string>
+    <string name="nav_companion_subtitle">Zero-knowledge symbolic signals with complete privacy</string>
 
     <!-- Cooldown Companion Approval -->
     <string name="cooldown_challenge_format">Companion Approval Challenge ID: %1$d</string>
@@ -128,11 +130,14 @@
     <string name="cooldown_unlock_invalid_code">Invalid approval code — stay protected and confirm with your companion.</string>
     <string name="cooldown_unlock_code_required">Enter the 6-digit code from your Silent Companion first.</string>
 
-    <!-- Phase 2: Rolling Purity Score (FR-08) -->
+    <!-- Phase 2: Rolling Purity Score -->
     <string name="recovery_db_loading">Unlocking encrypted local vault...</string>
-    <string name="card_purity_rolling_title">Compassionate Purity Score (FR-08)</string>
-    <string name="purity_30_90_format">30 Days: %1$d%% (%2$d/%3$d) | 90 Days: %4$d%% (%5$d/%6$d)</string>
-    <string name="purity_urges_overcome_format">Urges overcome: %1$d</string>
+    <string name="recovery_db_error">Could not unlock your encrypted local vault; please retry.</string>
+    <string name="card_purity_rolling_title">Compassionate Purity Score</string>
+    <string name="purity_30_90_format">Clean %1$d/%2$d days (30d) • %3$d/%4$d days (90d)</string>
+    <string name="purity_urges_overcome_format">Urges overcome (90 days): %1$d</string>
+    <string name="purity_clean_day_saved">Today was logged as a clean day in your encrypted vault.</string>
+    <string name="purity_day_already_slipped">A slip was already logged today; your prior clean days remain preserved.</string>
     <string name="purity_tier_steady">Steady progress — keep guarding your heart and eyes.</string>
     <string name="purity_tier_recovering">Recovering strongly — slips never erase your past clean days.</string>
     <string name="purity_tier_building">Building momentum — every resisted urge strengthens your resolve.</string>
@@ -141,14 +146,15 @@
     <string name="purity_log_urge_button">Overcame Urge (+1)</string>
     <string name="purity_open_tawbah_button">Had a Slip? Start Practical Tawbah</string>
 
-    <!-- Phase 2: Local Trigger Map (FR-09) -->
-    <string name="card_trigger_map_title">Local Trigger Map (&lt; 5s Check-In)</string>
+    <!-- Phase 2: Local Trigger Map -->
+    <string name="card_trigger_map_title">Local Trigger Map</string>
     <string name="trigger_map_subtitle">100% on-device encrypted log to spot weak hours before a slip.</string>
     <string name="trigger_emotion_label">Feeling now</string>
     <string name="trigger_source_label">Trigger source</string>
     <string name="trigger_outcome_label">Outcome</string>
+    <string name="trigger_logged_count_label">Logged</string>
     <string name="trigger_save_button">Save Check-In Locally</string>
-    <string name="trigger_saved_feedback">Trigger check-in saved inside SQLCipher vault.</string>
+    <string name="trigger_saved_feedback">Trigger check-in saved to your encrypted local vault.</string>
     <string name="trigger_insights_summary_format">Logged: %1$d | Resistance rate: %2$d%%</string>
     <string name="trigger_recommendations_title">Proactive Local Recommendations</string>
     <string name="trigger_apply_action_button">Apply</string>
@@ -178,13 +184,14 @@
     <string name="rec_rescue_breathing">Use 90s 4-7-8 Breathing on Stress Waves</string>
     <string name="rec_network_shield">Keep Local VPN DNS/SNI Shield Active</string>
 
-    <!-- Phase 2: Personal Dopamine Alternatives (FR-10) -->
-    <string name="card_dopamine_title">Personal Dopamine Alternatives (FR-10)</string>
+    <!-- Phase 2: Personal Dopamine Alternatives -->
+    <string name="card_dopamine_title">Personal Dopamine Alternatives</string>
     <string name="dopamine_subtitle">Prepared in clarity to appear immediately during Emergency Rescue.</string>
     <string name="dopamine_custom_hint">Add a healthy alternative (e.g., Read 2 pages of Quran)</string>
     <string name="dopamine_add_button">Add</string>
     <string name="dopamine_delete_button">Remove</string>
     <string name="dopamine_used_count_format">Used %1$d times</string>
+    <string name="dopamine_invalid_input_error">Enter a clear title of at most 120 characters.</string>
     <string name="rescue_alternatives_title">Your Ready Dopamine Alternatives</string>
     <string name="rescue_alternative_used_button">I Did This</string>
 
@@ -207,7 +214,9 @@
     <string name="tawbah_step_3_title">3. What security gap did the slip enter through so we close it now?</string>
     <string name="tawbah_step_4_title">4. Immediate Gap Closure</string>
     <string name="tawbah_complete_button">Close Gap &amp; Save (Keep Progress)</string>
+    <string name="tawbah_back_button">Back</string>
     <string name="tawbah_cancel_button">Back to Recovery</string>
+    <string name="tawbah_save_error">Could not save the Tawbah session locally.</string>
 
     <string name="gap_late_night">Late-night solitude with phone</string>
     <string name="gap_visual_feed">Visual feeds (short videos / social media)</string>
@@ -223,15 +232,15 @@
     <string name="closure_rescue_rest">Open 90s Rescue &amp; Rest Offline</string>
     <string name="closure_dopamine">Prepare New Dopamine Alternatives</string>
 
-    <!-- Phase 2: Zero-Knowledge Silent Companion (FR-12, ADR-006) -->
-    <string name="card_companion_pairing_title">Silent Companion — Zero-Knowledge E2EE</string>
+    <!-- Phase 2: Zero-Knowledge Silent Companion -->
+    <string name="card_companion_pairing_title">Silent Companion — Zero-Knowledge</string>
     <string name="companion_privacy_note">Zero domains, apps, text, or images ever leave your device. Only fixed 69-byte encrypted symbolic frames are generated.</string>
     <string name="companion_paired_status_format">Paired (Fingerprint: %1$s)</string>
     <string name="companion_unpaired_status">Not paired yet</string>
     <string name="companion_generate_pair_button">Generate Pairing Code</string>
     <string name="companion_pair_code_display_format">Share privately: %1$s</string>
     <string name="companion_copy_code_button">Copy Code</string>
-    <string name="companion_paste_pair_hint">Paste companion pairing code (HISN-PAIR-V1:...)</string>
+    <string name="companion_paste_pair_hint">Paste companion pairing code</string>
     <string name="companion_pair_button">Pair with Code</string>
     <string name="companion_unpair_button">Unpair</string>
     <string name="companion_require_approval_label">Require Companion 6-digit approval code to finish Cooldown unlock</string>
@@ -247,9 +256,15 @@
     <string name="companion_copy_token_button">Copy Encrypted Token</string>
 
     <string name="card_companion_decoder_title">Companion Receiver — Decrypt Token &amp; Issue Code</string>
-    <string name="companion_incoming_token_hint">Paste encrypted token (HISN-ZK1:...)</string>
+    <string name="companion_incoming_token_hint">Paste incoming symbolic signal</string>
     <string name="companion_decrypt_button">Decrypt Symbolic Signal</string>
     <string name="companion_decoded_result_format">Signal: %1$s | Seq #%2$d</string>
     <string name="companion_issued_code_format">6-Digit Approval Code for Challenge #%1$d: %2$s</string>
     <string name="companion_error_format">Operation failed: %1$s</string>
+    <string name="companion_disable_requires_cooldown">Disabling companion approval or unpairing requires cooldown or an active modification window.</string>
+    <string name="companion_decoder_locked_notice">To preserve accountability, signal decryption and approval codes are available only on your companion\'s device.</string>
+    <string name="companion_error_not_paired">Please pair with your companion first.</string>
+    <string name="companion_error_invalid_pairing_code">Invalid pairing code; check that it was copied completely.</string>
+    <string name="companion_error_invalid_token">Signal token is invalid, replayed, or originated from this same device.</string>
+    <string name="companion_error_generic">Could not complete the operation; please verify your input and try again.</string>
 </resources>

@@ -2,14 +2,19 @@ package org.hisn.core.data.repository
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.hisn.core.data.db.CompanionConfigDao
 import org.hisn.core.data.db.CompanionConfigEntity
 import org.hisn.core.data.security.CompanionSecretStore
 import org.hisn.recovery.domain.companion.CompanionApprovalCodeGenerator
 import org.hisn.recovery.domain.companion.CompanionPairingSecret
+import org.hisn.recovery.domain.companion.CompanionRelayTransport
 import org.hisn.recovery.domain.companion.CompanionSignalType
 import org.hisn.recovery.domain.companion.DecodedCompanionSignal
+import org.hisn.recovery.domain.companion.HttpBlindRelayTransport
 import org.hisn.recovery.domain.companion.PacketAuditResult
+import org.hisn.recovery.domain.companion.RelaySendResult
 import org.hisn.recovery.domain.companion.ZeroKnowledgePacketAuditor
 import org.hisn.recovery.domain.companion.ZeroKnowledgePacketCodec
 
@@ -51,7 +56,12 @@ data class GeneratedZeroKnowledgeSignal(
 class CompanionRepository(
     private val companionConfigDao: CompanionConfigDao,
     private val secretStore: CompanionSecretStore,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
+    private val relayTransportFactory: (String) -> CompanionRelayTransport = { url ->
+        HttpBlindRelayTransport(endpointUrl = url)
+    },
 ) {
+    private val writeMutex = Mutex()
 
     fun observeStatus(): Flow<CompanionPairingStatus> {
         return companionConfigDao.observeConfig().map { entity ->
@@ -77,122 +87,224 @@ class CompanionRepository(
 
     suspend fun generateNewPairing(): String {
         val secret = CompanionPairingSecret.generate()
-        secretStore.saveSecret(secret)
-        val existing = companionConfigDao.getConfig()
-        companionConfigDao.upsert(
-            CompanionConfigEntity(
-                pairFingerprintHex = secret.pairFingerprintHex(),
-                isPaired = true,
-                requireApprovalForUnlock = existing?.requireApprovalForUnlock ?: false,
-                relayEndpointUrl = existing?.relayEndpointUrl,
-                lastOutboundSequence = 0,
-                lastInboundSequence = 0,
-            ),
-        )
-        return secret.toPairingCode()
+        return try {
+            val senderTag = ZeroKnowledgePacketCodec.generateSenderTag()
+            writeMutex.withLock {
+                runInTransaction {
+                    val existing = companionConfigDao.getConfig()
+                    companionConfigDao.upsert(
+                        CompanionConfigEntity(
+                            pairFingerprintHex = secret.pairFingerprintHex(),
+                            isPaired = true,
+                            requireApprovalForUnlock = existing?.requireApprovalForUnlock ?: false,
+                            relayEndpointUrl = existing?.relayEndpointUrl,
+                            lastOutboundSequence = 0,
+                            lastInboundSequence = 0,
+                            localSenderTag = senderTag,
+                        ),
+                    )
+                    secretStore.saveSecret(secret)
+                }
+            }
+            secret.toPairingCode()
+        } finally {
+            secret.wipe()
+        }
     }
 
     suspend fun pairWithCode(pairingCode: String): CompanionPairingStatus {
         val secret = CompanionPairingSecret.fromPairingCode(pairingCode)
-        secretStore.saveSecret(secret)
-        val existing = companionConfigDao.getConfig()
-        val entity = CompanionConfigEntity(
-            pairFingerprintHex = secret.pairFingerprintHex(),
-            isPaired = true,
-            requireApprovalForUnlock = existing?.requireApprovalForUnlock ?: false,
-            relayEndpointUrl = existing?.relayEndpointUrl,
-            lastOutboundSequence = 0,
-            lastInboundSequence = 0,
-        )
-        companionConfigDao.upsert(entity)
-        return CompanionPairingStatus(
-            isPaired = true,
-            pairFingerprintHex = entity.pairFingerprintHex,
-            requireApprovalForUnlock = entity.requireApprovalForUnlock,
-            lastOutboundSequence = 0,
-            lastInboundSequence = 0,
-        )
+        return try {
+            val senderTag = ZeroKnowledgePacketCodec.generateSenderTag()
+            lateinit var entity: CompanionConfigEntity
+            writeMutex.withLock {
+                runInTransaction {
+                    val existing = companionConfigDao.getConfig()
+                    entity = CompanionConfigEntity(
+                        pairFingerprintHex = secret.pairFingerprintHex(),
+                        isPaired = true,
+                        requireApprovalForUnlock = existing?.requireApprovalForUnlock ?: false,
+                        relayEndpointUrl = existing?.relayEndpointUrl,
+                        lastOutboundSequence = 0,
+                        lastInboundSequence = 0,
+                        localSenderTag = senderTag,
+                    )
+                    companionConfigDao.upsert(entity)
+                    secretStore.saveSecret(secret)
+                }
+            }
+            CompanionPairingStatus(
+                isPaired = true,
+                pairFingerprintHex = entity.pairFingerprintHex,
+                requireApprovalForUnlock = entity.requireApprovalForUnlock,
+                lastOutboundSequence = 0,
+                lastInboundSequence = 0,
+            )
+        } finally {
+            secret.wipe()
+        }
     }
 
-    suspend fun currentPairingCodeOrNull(): String? = secretStore.loadSecret()?.toPairingCode()
+    suspend fun currentPairingCodeOrNull(): String? {
+        val secret = secretStore.loadSecret() ?: return null
+        return try {
+            secret.toPairingCode()
+        } finally {
+            secret.wipe()
+        }
+    }
 
     suspend fun setRequireApprovalForUnlock(required: Boolean) {
-        val existing = companionConfigDao.getConfig() ?: CompanionConfigEntity(
-            pairFingerprintHex = "",
-            isPaired = false,
-            requireApprovalForUnlock = required,
-            relayEndpointUrl = null,
-            lastOutboundSequence = 0,
-            lastInboundSequence = 0,
-        )
-        companionConfigDao.upsert(existing.copy(requireApprovalForUnlock = required))
+        writeMutex.withLock {
+            runInTransaction {
+                val existing = companionConfigDao.getConfig() ?: CompanionConfigEntity(
+                    pairFingerprintHex = "",
+                    isPaired = false,
+                    requireApprovalForUnlock = required,
+                    relayEndpointUrl = null,
+                    lastOutboundSequence = 0,
+                    lastInboundSequence = 0,
+                    localSenderTag = 0,
+                )
+                companionConfigDao.upsert(existing.copy(requireApprovalForUnlock = required))
+            }
+        }
     }
 
     suspend fun unpair() {
-        secretStore.clearSecret()
-        companionConfigDao.clear()
+        writeMutex.withLock {
+            runInTransaction {
+                secretStore.clearSecret()
+                companionConfigDao.clear()
+            }
+        }
     }
 
     suspend fun emitSymbolicSignal(
         signalType: CompanionSignalType,
         explicitChallengeId: Int = 0,
     ): GeneratedZeroKnowledgeSignal {
-        val secret = secretStore.loadSecret()
-            ?: throw IllegalStateException("Silent Companion is not paired")
-        val existing = companionConfigDao.getConfig()
-            ?: throw IllegalStateException("Companion configuration missing")
+        return writeMutex.withLock {
+            val secret = secretStore.loadSecret()
+                ?: throw IllegalStateException("Silent Companion is not paired")
+            try {
+                lateinit var generated: GeneratedZeroKnowledgeSignal
+                runInTransaction {
+                    val existing = companionConfigDao.getConfig()
+                        ?: throw IllegalStateException("Companion configuration missing")
+                    val senderTag = if (existing.localSenderTag != 0) {
+                        existing.localSenderTag
+                    } else {
+                        ZeroKnowledgePacketCodec.generateSenderTag()
+                    }
 
-        val nextSeq = existing.lastOutboundSequence + 1
-        val challengeId = when {
-            explicitChallengeId > 0 -> explicitChallengeId
-            signalType == CompanionSignalType.UNLOCK_APPROVAL_REQUEST ->
-                CompanionApprovalCodeGenerator.generateChallengeId()
-            else -> 0
+                    val nextSeq = existing.lastOutboundSequence + 1
+                    val challengeId = when {
+                        explicitChallengeId > 0 -> explicitChallengeId
+                        signalType == CompanionSignalType.UNLOCK_APPROVAL_REQUEST ->
+                            CompanionApprovalCodeGenerator.generateChallengeId()
+                        else -> 0
+                    }
+
+                    var packet: ByteArray? = null
+                    var audit: PacketAuditResult? = null
+                    repeat(MAX_AUDIT_RETRIES) {
+                        val candidate = ZeroKnowledgePacketCodec.encrypt(
+                            secret = secret,
+                            signalType = signalType,
+                            sequenceNumber = nextSeq,
+                            challengeId = challengeId,
+                            senderTag = senderTag,
+                        )
+                        val candidateAudit = ZeroKnowledgePacketAuditor.audit(candidate)
+                        packet = candidate
+                        audit = candidateAudit
+                        if (candidateAudit.passed) return@repeat
+                    }
+                    val finalPacket = requireNotNull(packet)
+                    val finalAudit = requireNotNull(audit)
+                    check(finalAudit.passed) { "Packet audit failed: ${finalAudit.violations}" }
+
+                    companionConfigDao.upsert(
+                        existing.copy(
+                            lastOutboundSequence = nextSeq,
+                            localSenderTag = senderTag,
+                        ),
+                    )
+                    generated = GeneratedZeroKnowledgeSignal(
+                        signalType = signalType,
+                        rawPacket = finalPacket,
+                        encodedToken = ZeroKnowledgePacketCodec.encodeToken(finalPacket),
+                        challengeId = challengeId,
+                        auditResult = finalAudit,
+                    )
+                }
+                generated
+            } finally {
+                secret.wipe()
+            }
         }
+    }
 
-        val packet = ZeroKnowledgePacketCodec.encrypt(
-            secret = secret,
-            signalType = signalType,
-            sequenceNumber = nextSeq,
-            challengeId = challengeId,
-        )
-        val audit = ZeroKnowledgePacketAuditor.audit(packet)
-        check(audit.passed) { "Packet audit failed: ${audit.violations}" }
-
-        companionConfigDao.upsert(existing.copy(lastOutboundSequence = nextSeq))
-        return GeneratedZeroKnowledgeSignal(
-            signalType = signalType,
-            rawPacket = packet,
-            encodedToken = ZeroKnowledgePacketCodec.encodeToken(packet),
-            challengeId = challengeId,
-            auditResult = audit,
-        )
+    suspend fun sendSignalOverRelay(
+        signalType: CompanionSignalType,
+        explicitChallengeId: Int = 0,
+    ): Pair<GeneratedZeroKnowledgeSignal, RelaySendResult> {
+        val relayUrl = companionConfigDao.getConfig()?.relayEndpointUrl
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Blind relay endpoint URL is not configured")
+        val signal = emitSymbolicSignal(signalType, explicitChallengeId)
+        val result = relayTransportFactory(relayUrl).sendEncryptedPacket(signal.rawPacket)
+        return signal to result
     }
 
     suspend fun decryptIncomingToken(token: String): DecodedCompanionSignal {
-        val secret = secretStore.loadSecret()
-            ?: throw IllegalStateException("Silent Companion is not paired")
-        val existing = companionConfigDao.getConfig()
-            ?: throw IllegalStateException("Companion configuration missing")
+        return writeMutex.withLock {
+            val secret = secretStore.loadSecret()
+                ?: throw IllegalStateException("Silent Companion is not paired")
+            try {
+                lateinit var decodedResult: DecodedCompanionSignal
+                runInTransaction {
+                    val existing = companionConfigDao.getConfig()
+                        ?: throw IllegalStateException("Companion configuration missing")
 
-        val packet = ZeroKnowledgePacketCodec.decodeToken(token)
-        val decoded = ZeroKnowledgePacketCodec.decrypt(
-            secret = secret,
-            packetBytes = packet,
-            minExclusiveSequence = existing.lastInboundSequence,
-        )
-        companionConfigDao.upsert(existing.copy(lastInboundSequence = decoded.sequenceNumber))
-        return decoded
+                    val packet = ZeroKnowledgePacketCodec.decodeToken(token)
+                    val decoded = ZeroKnowledgePacketCodec.decrypt(
+                        secret = secret,
+                        packetBytes = packet,
+                        minExclusiveSequence = existing.lastInboundSequence,
+                        rejectedSenderTag = existing.localSenderTag.takeIf { it != 0 },
+                    )
+                    companionConfigDao.upsert(existing.copy(lastInboundSequence = decoded.sequenceNumber))
+                    decodedResult = decoded
+                }
+                decodedResult
+            } finally {
+                secret.wipe()
+            }
+        }
     }
 
     fun deriveApprovalCodeForCompanion(challengeId: Int): String {
         val secret = secretStore.loadSecret()
             ?: throw IllegalStateException("Silent Companion is not paired")
-        return CompanionApprovalCodeGenerator.deriveApprovalCode(secret, challengeId)
+        return try {
+            CompanionApprovalCodeGenerator.deriveApprovalCode(secret, challengeId)
+        } finally {
+            secret.wipe()
+        }
     }
 
     fun verifyApprovalCode(challengeId: Int, submittedCode: String): Boolean {
         val secret = secretStore.loadSecret() ?: return false
-        return CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, submittedCode)
+        return try {
+            CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, submittedCode)
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    companion object {
+        private const val MAX_AUDIT_RETRIES = 3
     }
 }

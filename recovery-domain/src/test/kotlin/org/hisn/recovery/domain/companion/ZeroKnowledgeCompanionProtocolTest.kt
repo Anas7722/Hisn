@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 import javax.crypto.AEADBadTagException
 
 class ZeroKnowledgeCompanionProtocolTest {
@@ -92,5 +93,56 @@ class ZeroKnowledgeCompanionProtocolTest {
             code,
             CompanionApprovalCodeGenerator.deriveApprovalCode(otherSecret, challengeId),
         )
+    }
+
+    @Test
+    fun `approval code derivation and verification remain immune to Arabic-Indic locale formatting`() {
+        val previousLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.Builder().setLanguage("ar").setRegion("EG").build())
+            val secret = CompanionPairingSecret.generate()
+            val challengeId = 654321
+            val code = CompanionApprovalCodeGenerator.deriveApprovalCode(secret, challengeId)
+
+            assertEquals(6, code.length)
+            assertTrue(code.all { it in '0'..'9' })
+            assertTrue(CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, code))
+
+            // Eastern Arabic numerals representing a wrong code must NEVER collide via '?' US_ASCII fallback
+            assertFalse(CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, "\u0660\u0660\u0660\u0660\u0660\u0660"))
+            assertFalse(CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, "\u0669\u0669\u0669\u0669\u0669\u0669"))
+
+            // Eastern Arabic numerals representing the exact derived digits normalize cleanly
+            val easternCode = code.map { ch -> ('\u0660'.code + (ch - '0')).toChar() }.joinToString("")
+            assertTrue(CompanionApprovalCodeGenerator.verifyApprovalCode(secret, challengeId, easternCode))
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `reflected outbound packet with matching senderTag is rejected`() {
+        val secret = CompanionPairingSecret.generate()
+        val tag = ZeroKnowledgePacketCodec.generateSenderTag()
+        val packet = ZeroKnowledgePacketCodec.encrypt(
+            secret = secret,
+            signalType = CompanionSignalType.UNLOCK_APPROVAL_REQUEST,
+            sequenceNumber = 1,
+            challengeId = 222333,
+            senderTag = tag,
+        )
+        ZeroKnowledgePacketCodec.decrypt(
+            secret = secret,
+            packetBytes = packet,
+            minExclusiveSequence = 0,
+            rejectedSenderTag = tag,
+        )
+    }
+
+    @Test
+    fun `wipe zeroes out CompanionPairingSecret bytes`() {
+        val secret = CompanionPairingSecret.generate()
+        secret.wipe()
+        assertTrue(secret.secretBytes().all { it == 0.toByte() })
     }
 }

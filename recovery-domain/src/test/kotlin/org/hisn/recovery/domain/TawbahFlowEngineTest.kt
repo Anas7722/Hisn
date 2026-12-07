@@ -44,7 +44,31 @@ class TawbahFlowEngineTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun `completeFlow rejects session when no security gap is selected`() {
-        val state = TawbahFlowEngine.start()
+        val state = TawbahFlowEngine.acknowledgeIdentitySeparation(TawbahFlowEngine.start())
         TawbahFlowEngine.completeFlow(state)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `confirmRepentanceReminder rejects skipping identity separation step`() {
+        val state = TawbahFlowEngine.start()
+        TawbahFlowEngine.confirmRepentanceReminder(state, prayedTwoRakaat = true)
+    }
+
+    @Test
+    fun `goBack navigates backward across steps cleanly`() {
+        var state = TawbahFlowEngine.start()
+        state = TawbahFlowEngine.acknowledgeIdentitySeparation(state)
+        state = TawbahFlowEngine.confirmRepentanceReminder(state, prayedTwoRakaat = true)
+        state = TawbahFlowEngine.selectSecurityGap(state, SecurityGapType.VISUAL_FEED_EXPOSURE)
+        assertEquals(TawbahStep.GAP_CLOSURE_COMMITMENT, state.currentStep)
+
+        state = TawbahFlowEngine.goBack(state)
+        assertEquals(TawbahStep.IDENTIFY_SECURITY_GAP, state.currentStep)
+
+        state = TawbahFlowEngine.goBack(state)
+        assertEquals(TawbahStep.RENEW_REPENTANCE_AND_WUDU, state.currentStep)
+
+        state = TawbahFlowEngine.goBack(state)
+        assertEquals(TawbahStep.SEPARATE_SIN_FROM_IDENTITY, state.currentStep)
     }
 }

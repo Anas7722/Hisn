@@ -2,9 +2,13 @@ package org.hisn.core.data.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import org.hisn.core.data.LocalStorageConfig
+import java.io.File
+import java.security.GeneralSecurityException
 import java.security.SecureRandom
 
 /**
@@ -22,20 +26,52 @@ interface PassphraseStore {
  */
 class EncryptedPrefsPassphraseStore(
     context: Context,
-    prefsName: String = DEFAULT_PREFS_NAME,
+    private val prefsName: String = DEFAULT_PREFS_NAME,
+    private val databaseName: String = LocalStorageConfig().databaseName,
 ) : PassphraseStore {
 
     private val appContext = context.applicationContext
 
     private val encryptedPrefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        createEncryptedPrefsWithRecovery()
+    }
+
+    private fun createEncryptedPrefsWithRecovery(): SharedPreferences {
+        return try {
+            createEncryptedPrefs()
+        } catch (ex: GeneralSecurityException) {
+            val dbExists = appContext.getDatabasePath(databaseName).exists()
+            if (dbExists) {
+                throw IllegalStateException(
+                    "Android Keystore key unreadable for existing encrypted database",
+                    ex,
+                )
+            }
+            deleteCorruptedPrefsFile()
+            createEncryptedPrefs()
+        }
+    }
+
+    private fun createEncryptedPrefs(): SharedPreferences {
         val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             prefsName,
             masterKeyAlias,
             appContext,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
+    }
+
+    private fun deleteCorruptedPrefsFile() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            appContext.deleteSharedPreferences(prefsName)
+        } else {
+            val prefsFile = File(appContext.applicationInfo.dataDir, "shared_prefs/$prefsName.xml")
+            if (prefsFile.exists()) {
+                prefsFile.delete()
+            }
+        }
     }
 
     override fun hasPassphrase(): Boolean =
@@ -45,7 +81,11 @@ class EncryptedPrefsPassphraseStore(
     override fun getOrCreatePassphrase(): ByteArray {
         val existingEncoded = encryptedPrefs.getString(KEY_DB_PASSPHRASE, null)
         if (!existingEncoded.isNullOrBlank()) {
-            return Base64.decode(existingEncoded, Base64.NO_WRAP)
+            val decoded = Base64.decode(existingEncoded, Base64.NO_WRAP)
+            check(decoded.size == PASSPHRASE_BYTE_LENGTH) {
+                "Corrupted SQLCipher passphrase length: ${decoded.size}"
+            }
+            return decoded
         }
 
         val generated = ByteArray(PASSPHRASE_BYTE_LENGTH)

@@ -75,4 +75,28 @@ class TriggerMapEngineTest {
             outcome = TriggerOutcome.URGE_OVERCOME,
         )
     }
+
+    @Test
+    fun `tie in emotion or time bucket resolves deterministically to most recent entry`() {
+        val entries = listOf(
+            TriggerLogEntry(
+                epochDay = 20050L,
+                hourOfDay = 13,
+                emotion = TriggerEmotion.BOREDOM,
+                source = TriggerSourceCategory.WEB_BROWSER,
+                outcome = TriggerOutcome.URGE_OVERCOME,
+            ),
+            TriggerLogEntry(
+                epochDay = 20051L,
+                hourOfDay = 23,
+                emotion = TriggerEmotion.LONELINESS,
+                source = TriggerSourceCategory.SHORT_VIDEO_FEED,
+                outcome = TriggerOutcome.USED_RESCUE_90S,
+            ),
+        )
+        val report = TriggerMapEngine.analyze(entries)
+        assertEquals(TriggerTimeBucket.LATE_NIGHT, report.dominantTimeBucket)
+        assertEquals(TriggerEmotion.LONELINESS, report.dominantEmotion)
+        assertEquals(TriggerSourceCategory.SHORT_VIDEO_FEED, report.dominantSource)
+    }
 }

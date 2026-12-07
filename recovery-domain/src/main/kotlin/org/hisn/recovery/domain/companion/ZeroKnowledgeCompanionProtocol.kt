@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -48,10 +49,14 @@ class CompanionPairingSecret(rawBytes: ByteArray) {
     }
 
     fun pairFingerprintHex(): String =
-        pairFingerprintBytes().joinToString(separator = "") { "%02X".format(it) }
+        pairFingerprintBytes().joinToString(separator = "") { "%02X".format(Locale.US, it) }
 
     fun toPairingCode(): String =
         PAIRING_CODE_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+    fun wipe() {
+        bytes.fill(0.toByte())
+    }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -91,6 +96,7 @@ data class DecodedCompanionSignal(
     val sequenceNumber: Int,
     val challengeId: Int,
     val pairFingerprintHex: String,
+    val senderTag: Int = 0,
 )
 
 object ZeroKnowledgePacketCodec {
@@ -109,16 +115,21 @@ object ZeroKnowledgePacketCodec {
     private val ENC_INFO = "HISN_ZK_ENC_V1".toByteArray(StandardCharsets.US_ASCII)
     internal val APPROVAL_INFO = "HISN_ZK_APPROVAL_V1".toByteArray(StandardCharsets.US_ASCII)
 
+    fun generateSenderTag(random: SecureRandom = SecureRandom()): Int =
+        1 + random.nextInt(0x00FF_FFFE)
+
     fun encrypt(
         secret: CompanionPairingSecret,
         signalType: CompanionSignalType,
         sequenceNumber: Int,
         challengeId: Int = 0,
         random: SecureRandom = SecureRandom(),
+        senderTag: Int = 0,
     ): ByteArray {
         require(sequenceNumber > 0) { "sequenceNumber must be positive" }
         require(challengeId >= 0) { "challengeId must be non-negative" }
 
+        val normalizedTag = senderTag and 0x00FF_FFFF
         val fp = secret.pairFingerprintBytes()
         val iv = ByteArray(NONCE_SIZE_BYTES).also { random.nextBytes(it) }
         val aad = byteArrayOf(PROTOCOL_VERSION) + fp
@@ -126,23 +137,31 @@ object ZeroKnowledgePacketCodec {
         val randomPad = ByteArray(20).also { random.nextBytes(it) }
         val plaintext = ByteBuffer.allocate(PLAINTEXT_SIZE_BYTES)
             .put(signalType.opcode)
-            .put(0.toByte())
-            .put(0.toByte())
-            .put(0.toByte())
+            .put(((normalizedTag ushr 16) and 0xFF).toByte())
+            .put(((normalizedTag ushr 8) and 0xFF).toByte())
+            .put((normalizedTag and 0xFF).toByte())
             .putInt(sequenceNumber)
             .putInt(challengeId)
             .put(randomPad)
             .array()
 
-        val encKey = hkdfSha256(secret.secretBytes(), ENC_INFO, 32)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.ENCRYPT_MODE,
-            SecretKeySpec(encKey, "AES"),
-            GCMParameterSpec(GCM_TAG_BITS, iv),
-        )
-        cipher.updateAAD(aad)
-        val ciphertext = cipher.doFinal(plaintext)
+        val rawSecret = secret.secretBytes()
+        val encKey = hkdfSha256(rawSecret, ENC_INFO, 32)
+        val ciphertext = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(encKey, "AES"),
+                GCMParameterSpec(GCM_TAG_BITS, iv),
+            )
+            cipher.updateAAD(aad)
+            cipher.doFinal(plaintext)
+        } finally {
+            rawSecret.fill(0.toByte())
+            encKey.fill(0.toByte())
+            plaintext.fill(0.toByte())
+            randomPad.fill(0.toByte())
+        }
         check(ciphertext.size == CIPHERTEXT_SIZE_BYTES) {
             "Unexpected ciphertext size: ${ciphertext.size}"
         }
@@ -161,6 +180,7 @@ object ZeroKnowledgePacketCodec {
         secret: CompanionPairingSecret,
         packetBytes: ByteArray,
         minExclusiveSequence: Int = 0,
+        rejectedSenderTag: Int? = null,
     ): DecodedCompanionSignal {
         require(packetBytes.size == PACKET_SIZE_BYTES) {
             "Packet must be $PACKET_SIZE_BYTES bytes, got ${packetBytes.size}"
@@ -180,38 +200,55 @@ object ZeroKnowledgePacketCodec {
         val ciphertext = packetBytes.copyOfRange(ivEnd, packetBytes.size)
         val aad = byteArrayOf(version) + packetFp
 
-        val encKey = hkdfSha256(secret.secretBytes(), ENC_INFO, 32)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            SecretKeySpec(encKey, "AES"),
-            GCMParameterSpec(GCM_TAG_BITS, iv),
-        )
-        cipher.updateAAD(aad)
-        val plaintext = cipher.doFinal(ciphertext)
+        val rawSecret = secret.secretBytes()
+        val encKey = hkdfSha256(rawSecret, ENC_INFO, 32)
+        val plaintext = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(encKey, "AES"),
+                GCMParameterSpec(GCM_TAG_BITS, iv),
+            )
+            cipher.updateAAD(aad)
+            cipher.doFinal(ciphertext)
+        } finally {
+            rawSecret.fill(0.toByte())
+            encKey.fill(0.toByte())
+        }
         require(plaintext.size == PLAINTEXT_SIZE_BYTES) { "Invalid plaintext frame size" }
 
-        val buffer = ByteBuffer.wrap(plaintext)
-        val opcode = buffer.get()
-        // Skip 3 reserved bytes
-        buffer.get()
-        buffer.get()
-        buffer.get()
-        val sequenceNumber = buffer.int
-        val challengeId = buffer.int
+        try {
+            val buffer = ByteBuffer.wrap(plaintext)
+            val opcode = buffer.get()
+            val tagHigh = buffer.get().toInt() and 0xFF
+            val tagMid = buffer.get().toInt() and 0xFF
+            val tagLow = buffer.get().toInt() and 0xFF
+            val senderTag = (tagHigh shl 16) or (tagMid shl 8) or tagLow
+            val sequenceNumber = buffer.int
+            val challengeId = buffer.int
 
-        val signalType = CompanionSignalType.fromOpcode(opcode)
-            ?: throw IllegalArgumentException("Unknown companion signal opcode: $opcode")
-        require(sequenceNumber > minExclusiveSequence) {
-            "Replay or stale sequence number: $sequenceNumber <= $minExclusiveSequence"
+            val signalType = CompanionSignalType.fromOpcode(opcode)
+                ?: throw IllegalArgumentException("Unknown companion signal opcode: $opcode")
+            if (rejectedSenderTag != null) {
+                val normalizedRejected = rejectedSenderTag and 0x00FF_FFFF
+                require(normalizedRejected == 0 || senderTag != normalizedRejected) {
+                    "Reflected outbound packet cannot be decrypted on the originating device"
+                }
+            }
+            require(sequenceNumber > minExclusiveSequence) {
+                "Replay or stale sequence number: $sequenceNumber <= $minExclusiveSequence"
+            }
+
+            return DecodedCompanionSignal(
+                signalType = signalType,
+                sequenceNumber = sequenceNumber,
+                challengeId = challengeId,
+                pairFingerprintHex = secret.pairFingerprintHex(),
+                senderTag = senderTag,
+            )
+        } finally {
+            plaintext.fill(0.toByte())
         }
-
-        return DecodedCompanionSignal(
-            signalType = signalType,
-            sequenceNumber = sequenceNumber,
-            challengeId = challengeId,
-            pairFingerprintHex = secret.pairFingerprintHex(),
-        )
     }
 
     fun encodeToken(packetBytes: ByteArray): String {
@@ -240,12 +277,20 @@ object ZeroKnowledgePacketCodec {
         extractMac.init(SecretKeySpec(salt, "HmacSHA256"))
         val prk = extractMac.doFinal(ikm)
 
-        val expandMac = Mac.getInstance("HmacSHA256")
-        expandMac.init(SecretKeySpec(prk, "HmacSHA256"))
-        expandMac.update(info)
-        expandMac.update(0x01.toByte())
-        val okm = expandMac.doFinal()
-        return okm.copyOfRange(0, length)
+        return try {
+            val expandMac = Mac.getInstance("HmacSHA256")
+            expandMac.init(SecretKeySpec(prk, "HmacSHA256"))
+            expandMac.update(info)
+            expandMac.update(0x01.toByte())
+            val okm = expandMac.doFinal()
+            try {
+                okm.copyOfRange(0, length)
+            } finally {
+                okm.fill(0.toByte())
+            }
+        } finally {
+            prk.fill(0.toByte())
+        }
     }
 }
 
@@ -256,15 +301,21 @@ object CompanionApprovalCodeGenerator {
 
     fun deriveApprovalCode(secret: CompanionPairingSecret, challengeId: Int): String {
         require(challengeId > 0) { "challengeId must be positive" }
+        val rawSecret = secret.secretBytes()
         val approvalKey = ZeroKnowledgePacketCodec.hkdfSha256(
-            secret.secretBytes(),
+            rawSecret,
             ZeroKnowledgePacketCodec.APPROVAL_INFO,
             32,
         )
         val challengeBytes = ByteBuffer.allocate(4).putInt(challengeId).array()
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(approvalKey, "HmacSHA256"))
-        val hmac = mac.doFinal(challengeBytes)
+        val hmac = try {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(approvalKey, "HmacSHA256"))
+            mac.doFinal(challengeBytes)
+        } finally {
+            rawSecret.fill(0.toByte())
+            approvalKey.fill(0.toByte())
+        }
 
         // Dynamic truncation per RFC 4226
         val offset = hmac.last().toInt() and 0x0F
@@ -272,8 +323,22 @@ object CompanionApprovalCodeGenerator {
             ((hmac[offset + 1].toInt() and 0xFF) shl 16) or
             ((hmac[offset + 2].toInt() and 0xFF) shl 8) or
             (hmac[offset + 3].toInt() and 0xFF)
+        hmac.fill(0.toByte())
         val codeInt = binary % 1_000_000
-        return "%06d".format(codeInt)
+        return "%06d".format(Locale.US, codeInt)
+    }
+
+    fun normalizeDigits(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input.trim()) {
+            when (ch) {
+                in '0'..'9' -> sb.append(ch)
+                in '\u0660'..'\u0669' -> sb.append(('0'.code + (ch.code - 0x0660)).toChar())
+                in '\u06F0'..'\u06F9' -> sb.append(('0'.code + (ch.code - 0x06F0)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     fun verifyApprovalCode(
@@ -281,8 +346,8 @@ object CompanionApprovalCodeGenerator {
         challengeId: Int,
         submittedCode: String,
     ): Boolean {
-        val cleaned = submittedCode.trim()
-        if (cleaned.length != 6 || !cleaned.all { it.isDigit() }) return false
+        val cleaned = normalizeDigits(submittedCode)
+        if (cleaned.length != 6 || !cleaned.all { it in '0'..'9' }) return false
         val expected = deriveApprovalCode(secret, challengeId)
         return MessageDigest.isEqual(
             expected.toByteArray(StandardCharsets.US_ASCII),

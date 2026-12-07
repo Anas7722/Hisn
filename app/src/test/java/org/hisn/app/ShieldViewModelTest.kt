@@ -2,6 +2,7 @@ package org.hisn.app
 
 import android.content.Context
 import android.os.Build
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -9,20 +10,28 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.hisn.core.data.HisnRecoveryVault
+import org.hisn.core.data.security.CompanionSecretStore
 import org.hisn.core.engine.MonotonicClockProvider
 import org.hisn.core.engine.MonotonicClockSnapshot
+import org.hisn.core.engine.cooldown.CompanionCooldownGate
 import org.hisn.core.engine.cooldown.CooldownLockManager
 import org.hisn.core.engine.cooldown.CooldownLockRecord
 import org.hisn.core.engine.cooldown.CooldownLockStatus
 import org.hisn.core.engine.cooldown.CooldownLockStore
 import org.hisn.core.engine.cooldown.CooldownProtectedAction
+import org.hisn.core.engine.cooldown.SharedPrefsCompanionGateStore
 import org.hisn.core.engine.lockdown.LockdownWindowStore
 import org.hisn.core.engine.lockdown.TimeOfDay
 import org.hisn.core.engine.policy.FortressPolicyController
 import org.hisn.core.engine.policy.FortressPolicyStatus
 import org.hisn.core.engine.policy.PolicyApplyResult
 import org.hisn.core.engine.tamper.TamperStateStore
+import org.hisn.recovery.domain.ProactiveRecommendation
 import org.hisn.recovery.domain.RescueMode
+import org.hisn.recovery.domain.companion.CompanionApprovalCodeGenerator
+import org.hisn.recovery.domain.companion.CompanionPairingSecret
+import org.hisn.recovery.domain.companion.CompanionSignalType
 import org.hisn.vision.shield.GrayscaleModeEngine
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -113,10 +122,11 @@ class ShieldViewModelTest {
         val clock = object : MonotonicClockProvider {
             override fun currentSnapshot() = MonotonicClockSnapshot(elapsedMsProvider(), bootCount = 1)
         }
+        val cooldownManager = CooldownLockManager(cooldownStore, clock)
         return ShieldViewModel(
             application = app,
             policyController = policyController,
-            cooldownManager = CooldownLockManager(cooldownStore, clock),
+            cooldownManager = cooldownManager,
             tamperStateStore = TamperStateStore(app, "tamper_$testName"),
             lockdownStore = LockdownWindowStore(app, "lockdown_$testName"),
             grayscaleEngine = grayscaleEngine,
@@ -124,7 +134,24 @@ class ShieldViewModelTest {
             elapsedMsProvider = elapsedMsProvider,
             vpnRunningReader = vpnRunningProvider,
             ioDispatcher = testDispatcher,
+            companionGate = CompanionCooldownGate(
+                cooldownLockManager = cooldownManager,
+                gateStore = SharedPrefsCompanionGateStore(app, "gate_$testName"),
+                challengeIdGenerator = { 518294 },
+            ),
+            vaultOpener = null,
         )
+    }
+
+    private class InMemoryCompanionSecretStore : CompanionSecretStore {
+        private var secret: CompanionPairingSecret? = null
+        override fun loadSecret(): CompanionPairingSecret? = secret
+        override fun saveSecret(secret: CompanionPairingSecret) {
+            this.secret = secret
+        }
+        override fun clearSecret() {
+            secret = null
+        }
     }
 
     @Test
@@ -285,5 +312,169 @@ class ShieldViewModelTest {
         assertTrue(vm.uiState.value.activeRescueSession!!.isCompleted)
         vm.onCloseRescueIfCompleted()
         assertNull(vm.uiState.value.activeRescueSession)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `companion approval blocks ReadyToApply bypass via toggle buttons and disabling approval requires cooldown`() = runTest(testDispatcher) {
+        var elapsedMs = 1_000L
+        val app = RuntimeEnvironment.getApplication()
+        val clock = object : MonotonicClockProvider {
+            override fun currentSnapshot() = MonotonicClockSnapshot(elapsedMs, bootCount = 1)
+        }
+        val cooldownManager = CooldownLockManager(InMemoryCooldownStore(), clock)
+        val userSecretStore = InMemoryCompanionSecretStore()
+        val companionSecretStore = InMemoryCompanionSecretStore()
+        val viewModelStore = ViewModelStore()
+        val vm = ShieldViewModel(
+            application = app,
+            policyController = FakePolicyController(),
+            cooldownManager = cooldownManager,
+            tamperStateStore = TamperStateStore(app, "tamper_companion_gate"),
+            lockdownStore = LockdownWindowStore(app, "lockdown_companion_gate"),
+            grayscaleEngine = GrayscaleModeEngine(
+                accessibilityEnabledReader = { true },
+                onConfigurationChanged = {},
+            ),
+            lockdownTimeProvider = { TimeOfDay(12, 0) },
+            elapsedMsProvider = { elapsedMs },
+            vpnRunningReader = { false },
+            ioDispatcher = testDispatcher,
+            companionGate = CompanionCooldownGate(
+                cooldownLockManager = cooldownManager,
+                gateStore = SharedPrefsCompanionGateStore(app, "gate_companion_gate"),
+                challengeIdGenerator = { 731942 },
+            ),
+            vaultOpener = { ctx, _ -> HisnRecoveryVault.openInMemoryForTesting(ctx, userSecretStore) },
+        )
+        viewModelStore.put("test_vm", vm)
+        try {
+            awaitUntil(testDispatcher) { vm.phase2State.value.isDbReady }
+            assertTrue(vm.phase2State.value.isDbReady)
+
+            // Pair & require companion approval
+            vm.onGenerateCompanionPairing()
+            awaitUntil(testDispatcher) { vm.phase2State.value.pairingStatus.isPaired }
+            val pairingCode = vm.phase2State.value.currentPairingCode!!
+            vm.onToggleRequireCompanionApproval(true)
+            awaitUntil(testDispatcher) {
+                vm.uiState.value.requireCompanionApproval &&
+                    vm.phase2State.value.pairingStatus.requireApprovalForUnlock
+            }
+            assertTrue(vm.uiState.value.requireCompanionApproval)
+
+            // Attempting to disable companion approval or unpair immediately must be blocked behind 24h cooldown!
+            vm.onToggleRequireCompanionApproval(false)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.requireCompanionApproval)
+            assertEquals(R.string.companion_disable_requires_cooldown, vm.phase2State.value.companionErrorRes)
+            assertTrue(vm.uiState.value.cooldownStatus is CooldownLockStatus.Locked)
+
+            vm.onUnpairCompanion()
+            advanceUntilIdle()
+            assertTrue(vm.phase2State.value.pairingStatus.isPaired)
+
+            // Enable grayscale then start DISABLE_GRAYSCALE cooldown, advance 24h
+            vm.onCancelCooldown()
+            advanceUntilIdle()
+            vm.onToggleGrayscale()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.grayscaleState.isGrayscaleEnabled)
+            vm.onToggleGrayscale()
+            advanceUntilIdle()
+            elapsedMs += 24L * CooldownLockManager.MILLIS_PER_HOUR
+            vm.refreshAllStatuses()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.cooldownStatus is CooldownLockStatus.ReadyToApply)
+
+            // Tapping disable grayscale or onExecuteApprovedCooldown directly MUST NOT bypass companion code!
+            vm.onToggleGrayscale()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.grayscaleState.isGrayscaleEnabled)
+            assertEquals(R.string.cooldown_unlock_code_required, vm.uiState.value.cooldownUnlockMessageRes)
+
+            vm.onExecuteApprovedCooldown()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.grayscaleState.isGrayscaleEnabled)
+
+            // Same-device decrypt must be blocked when requireApprovalForUnlock is enabled
+            vm.onEmitCompanionSignal(CompanionSignalType.UNLOCK_APPROVAL_REQUEST)
+            awaitUntil(testDispatcher) { vm.phase2State.value.lastGeneratedSignal != null }
+            val token = vm.phase2State.value.lastGeneratedSignal!!.encodedToken
+            vm.onDecryptCompanionToken(token)
+            advanceUntilIdle()
+            assertEquals(R.string.companion_decoder_locked_notice, vm.phase2State.value.companionErrorRes)
+
+            // Companion device (separate store) decrypts token and derives the real 6-digit approval code
+            val friendVault = HisnRecoveryVault.openInMemoryForTesting(app, companionSecretStore)
+            try {
+                friendVault.companionRepository.pairWithCode(pairingCode)
+                val decoded = friendVault.companionRepository.decryptIncomingToken(token)
+                val approvalCode = friendVault.companionRepository.deriveApprovalCodeForCompanion(decoded.challengeId)
+
+                vm.onVerifyAndExecuteApprovedCooldown(approvalCode)
+                advanceUntilIdle()
+                assertFalse(vm.uiState.value.grayscaleState.isGrayscaleEnabled)
+                assertEquals(R.string.cooldown_unlock_success, vm.uiState.value.cooldownUnlockMessageRes)
+            } finally {
+                friendVault.close()
+            }
+        } finally {
+            viewModelStore.clear()
+        }
+    }
+
+    private fun awaitUntil(
+        dispatcher: kotlinx.coroutines.test.TestDispatcher,
+        timeoutMs: Long = 3_000L,
+        condition: () -> Boolean,
+    ) {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (!condition() && System.nanoTime() < deadlineNs) {
+            dispatcher.scheduler.advanceUntilIdle()
+            if (!condition()) {
+                Thread.sleep(10L)
+            }
+        }
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue("Timed out waiting for async ViewModel/Room condition", condition())
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `vault open failure surfaces error state and recommendation PREPARE_DOPAMINE_ALTERNATIVES signals UI`() = runTest(testDispatcher) {
+        val app = RuntimeEnvironment.getApplication()
+        val clock = object : MonotonicClockProvider {
+            override fun currentSnapshot() = MonotonicClockSnapshot(1_000L, bootCount = 1)
+        }
+        val cooldownManager = CooldownLockManager(InMemoryCooldownStore(), clock)
+        val vm = ShieldViewModel(
+            application = app,
+            policyController = FakePolicyController(),
+            cooldownManager = cooldownManager,
+            tamperStateStore = TamperStateStore(app, "tamper_vault_err"),
+            lockdownStore = LockdownWindowStore(app, "lockdown_vault_err"),
+            grayscaleEngine = GrayscaleModeEngine(
+                accessibilityEnabledReader = { true },
+                onConfigurationChanged = {},
+            ),
+            lockdownTimeProvider = { TimeOfDay(12, 0) },
+            elapsedMsProvider = { 1_000L },
+            vpnRunningReader = { false },
+            ioDispatcher = testDispatcher,
+            companionGate = CompanionCooldownGate(
+                cooldownLockManager = cooldownManager,
+                gateStore = SharedPrefsCompanionGateStore(app, "gate_vault_err"),
+                challengeIdGenerator = { 111222 },
+            ),
+            vaultOpener = { _, _ -> throw IllegalStateException("Keystore unavailable") },
+        )
+        advanceUntilIdle()
+
+        assertFalse(vm.phase2State.value.isDbReady)
+        assertEquals(R.string.recovery_db_error, vm.phase2State.value.vaultErrorRes)
+
+        vm.onApplyRecommendation(ProactiveRecommendation.PREPARE_DOPAMINE_ALTERNATIVES) {}
+        assertEquals(1, vm.phase2State.value.scrollToDopamineSignal)
     }
 }

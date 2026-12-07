@@ -46,6 +46,7 @@ object HisnDatabaseFactory {
             val factory = buildProductionOpenHelperFactory(passphrase)
             Room.databaseBuilder(appContext, HisnDatabase::class.java, config.databaseName)
                 .openHelperFactory(factory)
+                .addMigrations(HisnDatabase.MIGRATION_1_2)
                 .build()
         } catch (t: Throwable) {
             passphrase.wipe()
@@ -59,6 +60,7 @@ object HisnDatabaseFactory {
             HisnDatabase::class.java,
         )
             .allowMainThreadQueries()
+            .addMigrations(HisnDatabase.MIGRATION_1_2)
             .build()
     }
 }

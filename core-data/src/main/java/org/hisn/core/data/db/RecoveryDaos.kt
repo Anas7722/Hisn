@@ -41,6 +41,9 @@ interface DopamineAlternativeDao {
     @Query("SELECT COUNT(*) FROM dopamine_alternatives")
     suspend fun countAll(): Int
 
+    @Query("SELECT MAX(sort_order) FROM dopamine_alternatives")
+    suspend fun getMaxSortOrder(): Int?
+
     @Query("SELECT * FROM dopamine_alternatives WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DopamineAlternativeEntity?
 
@@ -49,6 +52,9 @@ interface DopamineAlternativeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<DopamineAlternativeEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(entities: List<DopamineAlternativeEntity>)
 
     @Query("UPDATE dopamine_alternatives SET is_active = :isActive WHERE id = :id")
     suspend fun setActive(id: Long, isActive: Boolean)

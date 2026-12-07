@@ -22,6 +22,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,14 +50,19 @@ import org.hisn.recovery.domain.TriggerInsightReport
 import org.hisn.recovery.domain.TriggerOutcome
 import org.hisn.recovery.domain.TriggerSourceCategory
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun RecoveryTabScreen(
     isDbReady: Boolean,
+    vaultErrorRes: Int? = null,
     puritySummary: PuritySummary,
+    purityFeedbackRes: Int? = null,
     triggerInsights: TriggerInsightReport,
     alternatives: List<DopamineAlternativeItem>,
     triggerSavedFeedbackVisible: Boolean,
+    dopamineErrorRes: Int? = null,
+    scrollToDopamineSignal: Int = 0,
+    onRetryOpenVault: () -> Unit = {},
     onRecordCleanDay: () -> Unit,
     onRecordUrgeOvercome: () -> Unit,
     onStartTawbahFlow: () -> Unit,
@@ -64,18 +73,41 @@ fun RecoveryTabScreen(
     onDeleteCustomAlternative: (Long) -> Unit,
 ) {
     val context = LocalContext.current
+    val dopamineBringIntoView = remember { BringIntoViewRequester() }
+
+    LaunchedEffect(scrollToDopamineSignal) {
+        if (scrollToDopamineSignal > 0 && isDbReady) {
+            dopamineBringIntoView.bringIntoView()
+        }
+    }
 
     if (!isDbReady) {
         HisnSectionCard(
             title = stringResource(R.string.card_purity_rolling_title),
-            badgeText = stringResource(R.string.badge_standby),
-            badgeTone = BadgeTone.MUTED,
+            badgeText = if (vaultErrorRes != null) {
+                stringResource(R.string.badge_alert)
+            } else {
+                stringResource(R.string.badge_standby)
+            },
+            badgeTone = if (vaultErrorRes != null) BadgeTone.ALERT_CORAL else BadgeTone.MUTED,
         ) {
             Text(
-                text = stringResource(R.string.recovery_db_loading),
+                text = stringResource(vaultErrorRes ?: R.string.recovery_db_loading),
                 style = MaterialTheme.typography.bodyMedium,
-                color = HisnBrandColors.MutedText,
+                color = if (vaultErrorRes != null) HisnBrandColors.CalmCoral else HisnBrandColors.MutedText,
             )
+            if (vaultErrorRes != null) {
+                OutlinedButton(
+                    onClick = onRetryOpenVault,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, HisnBrandColors.Turquoise),
+                ) {
+                    Text(
+                        text = stringResource(R.string.spike_refresh_button),
+                        color = HisnBrandColors.Turquoise,
+                    )
+                }
+            }
         }
         return
     }
@@ -130,10 +162,8 @@ fun RecoveryTabScreen(
             Text(
                 text = stringResource(
                     R.string.purity_30_90_format,
-                    puritySummary.window30Percent,
                     puritySummary.cleanDaysIn30,
                     puritySummary.trackedDaysIn30,
-                    puritySummary.window90Percent,
                     puritySummary.cleanDaysIn90,
                     puritySummary.trackedDaysIn90,
                 ),
@@ -167,7 +197,14 @@ fun RecoveryTabScreen(
                 ) {
                     Text(text = stringResource(R.string.purity_log_clean_day_button))
                 }
-                OutlinedButton(
+                if (purityFeedbackRes != null) {
+                Text(
+                    text = stringResource(purityFeedbackRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.Turquoise,
+                )
+            }
+            OutlinedButton(
                     onClick = onRecordUrgeOvercome,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, HisnBrandColors.Turquoise),
@@ -177,6 +214,13 @@ fun RecoveryTabScreen(
                         color = HisnBrandColors.Turquoise,
                     )
                 }
+            }
+            if (purityFeedbackRes != null) {
+                Text(
+                    text = stringResource(purityFeedbackRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.Turquoise,
+                )
             }
             OutlinedButton(
                 onClick = onStartTawbahFlow,
@@ -226,7 +270,7 @@ fun RecoveryTabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HisnMetricChip(
-                        label = stringResource(R.string.trigger_outcome_label),
+                        label = stringResource(R.string.trigger_logged_count_label),
                         value = triggerInsights.totalEntries.toString(),
                         accentColor = HisnBrandColors.PureWhite,
                         modifier = Modifier.weight(1f),
@@ -238,15 +282,6 @@ fun RecoveryTabScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Text(
-                    text = stringResource(
-                        R.string.trigger_insights_summary_format,
-                        triggerInsights.totalEntries,
-                        triggerInsights.resistanceRatePercent,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HisnBrandColors.MutedText,
-                )
             }
 
             Text(
@@ -368,7 +403,14 @@ fun RecoveryTabScreen(
                                     .weight(1f)
                                     .padding(end = 8.dp),
                             )
-                            OutlinedButton(
+                            if (purityFeedbackRes != null) {
+                Text(
+                    text = stringResource(purityFeedbackRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.Turquoise,
+                )
+            }
+            OutlinedButton(
                                 onClick = { onApplyRecommendation(recommendation) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, HisnBrandColors.Turquoise),
@@ -391,6 +433,7 @@ fun RecoveryTabScreen(
             title = stringResource(R.string.card_dopamine_title),
             badgeText = alternatives.count { it.isActive }.toString(),
             badgeTone = BadgeTone.GOLD_ACCENT,
+            modifier = Modifier.bringIntoViewRequester(dopamineBringIntoView),
         ) {
             Text(
                 text = stringResource(R.string.dopamine_subtitle),
@@ -404,7 +447,7 @@ fun RecoveryTabScreen(
             ) {
                 OutlinedTextField(
                     value = customInput,
-                    onValueChange = { customInput = it },
+                    onValueChange = { customInput = it.take(120) },
                     placeholder = {
                         Text(
                             text = stringResource(R.string.dopamine_custom_hint),
@@ -440,6 +483,13 @@ fun RecoveryTabScreen(
                 ) {
                     Text(text = stringResource(R.string.dopamine_add_button))
                 }
+            }
+            if (dopamineErrorRes != null) {
+                Text(
+                    text = stringResource(dopamineErrorRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.CalmCoral,
+                )
             }
 
             alternatives.forEach { item ->

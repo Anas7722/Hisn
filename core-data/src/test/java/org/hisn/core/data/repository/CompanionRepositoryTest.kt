@@ -1,6 +1,9 @@
 package org.hisn.core.data.repository
 
 import android.os.Build
+import androidx.room.withTransaction
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.hisn.core.data.db.HisnDatabase
@@ -45,8 +48,16 @@ class CompanionRepositoryTest {
         val context = RuntimeEnvironment.getApplication()
         userDb = HisnDatabaseFactory.createInMemoryForTesting(context)
         companionDb = HisnDatabaseFactory.createInMemoryForTesting(context)
-        userRepo = CompanionRepository(userDb.companionConfigDao(), InMemoryCompanionSecretStore())
-        companionRepo = CompanionRepository(companionDb.companionConfigDao(), InMemoryCompanionSecretStore())
+        userRepo = CompanionRepository(
+            companionConfigDao = userDb.companionConfigDao(),
+            secretStore = InMemoryCompanionSecretStore(),
+            runInTransaction = { block -> userDb.withTransaction { block() } },
+        )
+        companionRepo = CompanionRepository(
+            companionConfigDao = companionDb.companionConfigDao(),
+            secretStore = InMemoryCompanionSecretStore(),
+            runInTransaction = { block -> companionDb.withTransaction { block() } },
+        )
     }
 
     @After
@@ -79,5 +90,27 @@ class CompanionRepositoryTest {
 
         userRepo.unpair()
         assertFalse(userRepo.observeStatus().first().isPaired)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `user device cannot decrypt its own outbound signal token (anti-reflection)`() = runTest {
+        userRepo.generateNewPairing()
+        val generated = userRepo.emitSymbolicSignal(CompanionSignalType.UNLOCK_APPROVAL_REQUEST)
+        userRepo.decryptIncomingToken(generated.encodedToken)
+    }
+
+    @Test
+    fun `concurrent emitSymbolicSignal calls produce strictly unique sequence numbers`() = runTest {
+        val pairingCode = userRepo.generateNewPairing()
+        companionRepo.pairWithCode(pairingCode)
+
+        val signals = (1..5).map {
+            async { userRepo.emitSymbolicSignal(CompanionSignalType.EMERGENCY_SOS) }
+        }.awaitAll()
+
+        val sequences = signals.map { sig ->
+            companionRepo.decryptIncomingToken(sig.encodedToken).sequenceNumber
+        }
+        assertEquals(5, sequences.toSet().size)
     }
 }
