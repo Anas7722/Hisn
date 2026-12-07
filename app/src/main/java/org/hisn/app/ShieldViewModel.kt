@@ -70,8 +70,13 @@ import org.hisn.recovery.domain.TriggerSourceCategory
 import org.hisn.recovery.domain.companion.CompanionApprovalCodeGenerator
 import org.hisn.recovery.domain.companion.CompanionSignalType
 import org.hisn.recovery.domain.companion.DecodedCompanionSignal
+import org.hisn.vision.shield.GenderTarget
 import org.hisn.vision.shield.GrayscaleModeEngine
 import org.hisn.vision.shield.GrayscaleShieldState
+import org.hisn.vision.shield.VisionAppScope
+import org.hisn.vision.shield.ai.VisionBlurStyle
+import org.hisn.vision.shield.gender.GenderVisionEngine
+import org.hisn.vision.shield.gender.GenderVisionShieldState
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -148,6 +153,7 @@ data class ShieldUiState(
     val policyStatus: FortressPolicyStatus,
     val tamperReport: TamperReport,
     val grayscaleState: GrayscaleShieldState,
+    val genderVisionState: GenderVisionShieldState = GenderVisionShieldState(),
     val cooldownStatus: CooldownLockStatus = CooldownLockStatus.Idle,
     val modificationWindowRemainingMinutes: Int = 0,
     val lockdownWindow: LockdownWindow = LockdownWindow(),
@@ -179,6 +185,7 @@ class ShieldViewModel(
         context = application,
         initializeSynchronously = false,
     ),
+    private val genderVisionEngine: GenderVisionEngine = GenderVisionEngine.create(application),
     private val lockdownTimeProvider: LocalTimeOfDayProvider = NtpBackedTimeOfDayProvider(SntpTimeVerifier()),
     private val elapsedMsProvider: () -> Long = { SystemClock.elapsedRealtime() },
     private val vpnRunningReader: () -> Boolean = { VpnShieldController.state.value.isRunning },
@@ -218,6 +225,12 @@ class ShieldViewModel(
     @Volatile
     private var pendingRemovalPackage: String? = null
 
+    @Volatile
+    private var pendingGenderTarget: GenderTarget? = null
+
+    @Volatile
+    private var pendingGenderExcludedPackage: String? = null
+
     private val _phase2State = MutableStateFlow(Phase2UiState())
     val phase2State: StateFlow<Phase2UiState> = _phase2State.asStateFlow()
 
@@ -241,11 +254,17 @@ class ShieldViewModel(
             ),
             tamperReport = TamperReport(emptySet(), 0, 0, Build.VERSION.SDK_INT),
             grayscaleState = grayscaleEngine.state.value,
+            genderVisionState = genderVisionEngine.state.value,
         ),
     )
     val uiState: StateFlow<ShieldUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            genderVisionEngine.state.collect { gvState ->
+                _uiState.update { it.copy(genderVisionState = gvState) }
+            }
+        }
         refreshAllStatuses()
         openRecoveryVault()
     }
@@ -391,6 +410,7 @@ class ShieldViewModel(
         )
         val selectableApps = ScheduledLockdownEngine.listSelectableApps(appContext)
         val grayscale = grayscaleEngine.syncWithSystemState()
+        val genderVision = genderVisionEngine.syncWithSystemState()
         val modWindowMin = computeModificationWindowRemainingMinutes()
         val requireApproval = companionGate.isApprovalRequired()
         val challengeId = if (requireApproval && cooldown !is CooldownLockStatus.Idle) {
@@ -407,6 +427,7 @@ class ShieldViewModel(
             lockdownEnforcement = enforcement,
             selectableApps = selectableApps,
             grayscaleState = grayscale,
+            genderVisionState = genderVision,
             requireCompanionApproval = requireApproval,
             activeChallengeId = challengeId,
         )
@@ -423,6 +444,7 @@ class ShieldViewModel(
                 lockdownEnforcement = snapshot.lockdownEnforcement,
                 selectableApps = snapshot.selectableApps,
                 grayscaleState = snapshot.grayscaleState,
+                genderVisionState = snapshot.genderVisionState,
                 requireCompanionApproval = snapshot.requireCompanionApproval,
                 activeChallengeId = snapshot.activeChallengeId,
             )
@@ -555,6 +577,165 @@ class ShieldViewModel(
 
     fun openAccessibilitySettingsIntent(): Intent =
         GrayscaleModeEngine.accessibilitySettingsIntent()
+
+    // --- Universal Gender Vision Shield (Phase 3, FR-06, ADR-004) ---
+
+    fun onRequestStartGenderVision(
+        launchOverlayPermission: (Intent) -> Unit,
+        launchCaptureConsent: (Intent) -> Unit,
+    ) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val (overlayIntent, consentIntent, snapshot) = withContext(ioDispatcher) {
+                    genderVisionEngine.markDesiredEnabledForSetup()
+                    val overlay = if (!genderVisionEngine.isOverlayPermissionGranted()) {
+                        genderVisionEngine.createOverlayPermissionIntent()
+                    } else {
+                        null
+                    }
+                    val consent = if (overlay == null) {
+                        genderVisionEngine.createScreenCaptureConsentIntent()
+                    } else {
+                        null
+                    }
+                    Triple(overlay, consent, collectSnapshot())
+                }
+                applySnapshot(snapshot)
+                if (overlayIntent != null) {
+                    launchOverlayPermission(overlayIntent)
+                } else if (consentIntent != null) {
+                    launchCaptureConsent(consentIntent)
+                }
+            }
+        }
+    }
+
+    fun onScreenCaptureConsentResult(resultCode: Int, data: Intent?) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    genderVisionEngine.startWithCaptureConsent(resultCode, data)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onStopGenderVision() {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
+                    val current = genderVisionEngine.state.value
+                    val msg = if (!current.isActive) {
+                        pendingGenderTarget = null
+                        pendingGenderExcludedPackage = null
+                        genderVisionEngine.stopGenderShield()
+                        null
+                    } else {
+                        executeWeakeningOrGateCooldown(
+                            action = CooldownProtectedAction.DISABLE_GENDER_VISION,
+                            onBeforeRequestCooldown = {
+                                pendingGenderTarget = null
+                                pendingGenderExcludedPackage = null
+                            },
+                        ) {
+                            genderVisionEngine.stopGenderShield()
+                        }
+                    }
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onSelectGenderTarget(target: GenderTarget) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
+                    val current = genderVisionEngine.state.value
+                    val isNarrowingFromBoth = current.isActive &&
+                        current.target == GenderTarget.BOTH &&
+                        target != GenderTarget.BOTH
+                    val msg = if (!isNarrowingFromBoth) {
+                        genderVisionEngine.setTarget(target)
+                        null
+                    } else {
+                        executeWeakeningOrGateCooldown(
+                            action = CooldownProtectedAction.DISABLE_GENDER_VISION,
+                            onBeforeRequestCooldown = {
+                                pendingGenderTarget = target
+                                pendingGenderExcludedPackage = null
+                            },
+                        ) {
+                            pendingGenderTarget = null
+                            genderVisionEngine.setTarget(target)
+                        }
+                    }
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onSelectVisionBlurStyle(style: VisionBlurStyle) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    genderVisionEngine.setBlurStyle(style)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onToggleGenderExcludedApp(packageName: String) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
+                    val current = genderVisionEngine.state.value
+                    val excluded = (current.appScope as? VisionAppScope.ExcludePackages)
+                        ?.excluded
+                        .orEmpty()
+                    val msg = if (packageName in excluded) {
+                        val updated = excluded - packageName
+                        genderVisionEngine.updateAppScope(
+                            if (updated.isEmpty()) VisionAppScope.AllApps else VisionAppScope.ExcludePackages(updated),
+                        )
+                        null
+                    } else if (!current.isActive) {
+                        genderVisionEngine.updateAppScope(VisionAppScope.ExcludePackages(excluded + packageName))
+                        null
+                    } else {
+                        executeWeakeningOrGateCooldown(
+                            action = CooldownProtectedAction.DISABLE_GENDER_VISION,
+                            onBeforeRequestCooldown = {
+                                pendingGenderExcludedPackage = packageName
+                                pendingGenderTarget = null
+                            },
+                        ) {
+                            pendingGenderExcludedPackage = null
+                            genderVisionEngine.updateAppScope(VisionAppScope.ExcludePackages(excluded + packageName))
+                        }
+                    }
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
 
     /**
      * Enables Scheduled Lockdown immediately (safe direction), or gates disabling behind CooldownLockManager.
@@ -705,6 +886,8 @@ class ShieldViewModel(
             actionMutex.withLock {
                 val snapshot = withContext(ioDispatcher) {
                     pendingRemovalPackage = null
+                    pendingGenderTarget = null
+                    pendingGenderExcludedPackage = null
                     companionGate.cancelPendingRequest()
                     collectSnapshot()
                 }
@@ -780,6 +963,26 @@ class ShieldViewModel(
             }
             CooldownProtectedAction.DISABLE_GRAYSCALE -> {
                 grayscaleEngine.setGrayscaleEnabled(false)
+            }
+            CooldownProtectedAction.DISABLE_GENDER_VISION -> {
+                val exclPkg = pendingGenderExcludedPackage
+                val targetOverride = pendingGenderTarget
+                pendingGenderExcludedPackage = null
+                pendingGenderTarget = null
+                when {
+                    exclPkg != null -> {
+                        val currentExcluded = (genderVisionEngine.state.value.appScope as? VisionAppScope.ExcludePackages)
+                            ?.excluded
+                            .orEmpty()
+                        genderVisionEngine.updateAppScope(VisionAppScope.ExcludePackages(currentExcluded + exclPkg))
+                    }
+                    targetOverride != null -> {
+                        genderVisionEngine.setTarget(targetOverride)
+                    }
+                    else -> {
+                        genderVisionEngine.stopGenderShield()
+                    }
+                }
             }
             CooldownProtectedAction.DISABLE_LOCKDOWN -> {
                 val next = lockdownStore.load().copy(enabled = false)
@@ -1288,6 +1491,7 @@ class ShieldViewModel(
         val lockdownEnforcement: LockdownEnforcementResult,
         val selectableApps: List<SelectableAppInfo>,
         val grayscaleState: GrayscaleShieldState,
+        val genderVisionState: GenderVisionShieldState,
         val requireCompanionApproval: Boolean,
         val activeChallengeId: Int,
     )

@@ -112,6 +112,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val overlayPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) {
+                viewModel.refreshAllStatuses()
+            }
+
+            val screenCaptureConsentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                viewModel.onScreenCaptureConsentResult(result.resultCode, result.data)
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
@@ -337,6 +349,20 @@ class MainActivity : ComponentActivity() {
                                                         startActivity(viewModel.openAccessibilitySettingsIntent())
                                                     }
                                                 },
+                                                onRequestStartGenderVision = {
+                                                    viewModel.onRequestStartGenderVision(
+                                                        launchOverlayPermission = { intent ->
+                                                            runCatching { overlayPermissionLauncher.launch(intent) }
+                                                        },
+                                                        launchCaptureConsent = { intent ->
+                                                            runCatching { screenCaptureConsentLauncher.launch(intent) }
+                                                        },
+                                                    )
+                                                },
+                                                onStopGenderVision = { viewModel.onStopGenderVision() },
+                                                onSelectGenderTarget = { target -> viewModel.onSelectGenderTarget(target) },
+                                                onSelectVisionBlurStyle = { style -> viewModel.onSelectVisionBlurStyle(style) },
+                                                onToggleGenderExcludedApp = { pkg -> viewModel.onToggleGenderExcludedApp(pkg) },
                                                 onStartCooldown24h = { viewModel.onStartCooldown24h() },
                                                 onCancelCooldown = { viewModel.onCancelCooldown() },
                                                 onExecuteApprovedCooldown = { viewModel.onExecuteApprovedCooldown() },

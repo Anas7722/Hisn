@@ -34,6 +34,9 @@ object GenderVisionController {
     @Volatile
     private var totalLatencyMs: Long = 0L
 
+    @Volatile
+    private var activeConsentSession: Boolean = false
+
     internal fun attachService(service: HisnGenderVisionService) {
         serviceRef = WeakReference(service)
     }
@@ -81,6 +84,7 @@ object GenderVisionController {
         }
 
         store.setDesiredEnabled(true)
+        activeConsentSession = true
         val serviceIntent = HisnGenderVisionService.createStartIntent(
             context = appContext,
             resultCode = resultCode,
@@ -114,6 +118,7 @@ object GenderVisionController {
     ): GenderVisionShieldState {
         val appContext = context.applicationContext
         store.setDesiredEnabled(false)
+        activeConsentSession = false
         appContext.stopService(Intent(appContext, HisnGenderVisionService::class.java))
         totalLatencyMs = 0L
         val updated = GenderVisionShieldState(
@@ -139,7 +144,7 @@ object GenderVisionController {
         val target = store.getTarget()
         val blurStyle = store.getBlurStyle()
         val scope = store.getAppScope()
-        val serviceRunning = serviceRef?.get()?.isCaptureActive() == true
+        val serviceRunning = serviceRef?.get()?.isCaptureActive() == true || activeConsentSession
 
         val mode = when {
             !desired -> GenderVisionActivationMode.DISABLED
@@ -260,6 +265,7 @@ object GenderVisionController {
     }
 
     internal fun onProjectionRevoked(stillDesired: Boolean) {
+        activeConsentSession = false
         totalLatencyMs = 0L
         _state.update { current ->
             current.copy(
@@ -277,6 +283,7 @@ object GenderVisionController {
     internal fun resetForTest() {
         serviceRef = null
         totalLatencyMs = 0L
+        activeConsentSession = false
         _state.value = GenderVisionShieldState()
     }
 }
