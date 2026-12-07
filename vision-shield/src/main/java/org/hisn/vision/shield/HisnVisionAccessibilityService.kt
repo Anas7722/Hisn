@@ -18,6 +18,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import org.hisn.vision.shield.gender.ForegroundAppTracker
 
 /**
  * HaramBlur-style AccessibilityService for targeted media masking (Option 1A, ADR-004).
@@ -64,12 +65,13 @@ class HisnVisionAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString()
+            ?: runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        ForegroundAppTracker.updateForegroundPackage(pkg)
         if (isScreenOff) {
             clearOverlays()
             return
         }
-        val pkg = event?.packageName?.toString()
-            ?: runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
         refreshOverlaysForPackage(pkg)
     }
 
