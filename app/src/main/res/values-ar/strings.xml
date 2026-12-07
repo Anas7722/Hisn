@@ -71,6 +71,40 @@
     <string name="grayscale_open_accessibility_button">فتح إعدادات إمكانية الوصول</string>
     <string name="grayscale_disable_button">إيقاف تعتيم الوسائط</string>
 
+    <!-- Universal Gender Vision Shield (Phase 3) -->
+    <string name="card_gender_vision_title">الدرع البصري الذكي حسب الجنس</string>
+    <string name="gender_vision_subtitle">يعمل محلياً 100% بدون إنترنت على أي تطبيق (يوتيوب، تيك توك، المتصفحات، معرض الصور، ومشغلات الفيديو المحلية) لرصد وطمس صور ومشاهد المحتوى المحرم دون حفظ أي إطار على القرص.</string>
+    <string name="gender_vision_status_active_targeted">مفعّل — طمس موضعي ذكي على الشاشة</string>
+    <string name="gender_vision_status_active_full">مفعّل — طمس شامل عند الرصد</string>
+    <string name="gender_vision_status_needs_overlay">يتطلب إذن الظهور فوق التطبيقات لعرض طبقة الطمس.</string>
+    <string name="gender_vision_status_needs_capture">يتطلب إذن التقاط الشاشة اللحظي في الذاكرة للبدء.</string>
+    <string name="gender_vision_status_paused_screen_off">متوقف مؤقتاً لانطفاء الشاشة (توفير البطارية)</string>
+    <string name="gender_vision_status_paused_excluded">متوقف مؤقتاً داخل تطبيق مستثنى أو المصحف/حِصن</string>
+    <string name="gender_vision_status_paused_secure">متوقف مؤقتاً لحماية نافذة آمنة (FLAG_SECURE)</string>
+    <string name="gender_vision_status_off">متوقف</string>
+    <string name="gender_vision_badge_paused">معلّق مؤقتاً</string>
+    <string name="gender_vision_badge_setup">بانتظار الإذن</string>
+    <string name="gender_vision_target_label">نطاق الفلترة المستهدف:</string>
+    <string name="gender_vision_target_female">النساء</string>
+    <string name="gender_vision_target_male">الرجال</string>
+    <string name="gender_vision_target_both">كليهما</string>
+    <string name="gender_vision_style_label">أسلوب الطمس:</string>
+    <string name="gender_vision_style_targeted">طمس موضعي</string>
+    <string name="gender_vision_style_fullscreen">طمس شامل</string>
+    <string name="gender_vision_metric_latency_label">زمن الاستدلال</string>
+    <string name="gender_vision_metric_latency_format">%1$d ms</string>
+    <string name="gender_vision_metric_offline_label">العمل محلياً</string>
+    <string name="gender_vision_metric_offline_value">100%</string>
+    <string name="gender_vision_metric_disk_label">ملفات محفوظة</string>
+    <string name="gender_vision_metric_disk_value">0</string>
+    <string name="gender_vision_enable_button">تشغيل الدرع الذكي</string>
+    <string name="gender_vision_grant_overlay_button">منح إذن الظهور فوق التطبيقات</string>
+    <string name="gender_vision_grant_capture_button">منح إذن التقاط الشاشة اللحظي</string>
+    <string name="gender_vision_stop_button">إيقاف الدرع الذكي (تبريد)</string>
+    <string name="gender_vision_excluded_apps_button">استثناءات التطبيقات (%1$d)</string>
+    <string name="gender_vision_excluded_apps_title">تطبيقات مستثناة من الفلترة الذكية</string>
+    <string name="gender_vision_excluded_apps_hint">الوضع الافتراضي يشمل جميع التطبيقات بلا استثناء؛ وتُستثنى تطبيقات المصحف ولوحة المفاتيح والنظام تلقائياً. إضافة استثناء أثناء التشغيل تخضع لمؤقت التبريد.</string>
+
     <!-- Cooldown Lock -->
     <string name="card_cooldown_title">مؤقت التبريد المحصّن (24–72 ساعة)</string>
     <string name="cooldown_idle_status">لا يوجد طلب إضعاف حماية قيد الانتظار.</string>

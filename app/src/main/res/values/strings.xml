@@ -71,6 +71,40 @@
     <string name="grayscale_open_accessibility_button">Open Accessibility Settings</string>
     <string name="grayscale_disable_button">Disable Media Grayscale</string>
 
+    <!-- Universal Gender Vision Shield (Phase 3) -->
+    <string name="card_gender_vision_title">Universal Gender Vision Shield</string>
+    <string name="gender_vision_subtitle" formatted="false">Runs 100% offline across any app (YouTube, TikTok, browsers, Gallery, and local video players) to detect and blur forbidden visual content in memory with zero disk writes.</string>
+    <string name="gender_vision_status_active_targeted">Active — Targeted bounding-box blur on screen</string>
+    <string name="gender_vision_status_active_full">Active — Full-screen protective blur on detection</string>
+    <string name="gender_vision_status_needs_overlay">Overlay permission required to draw protective blur masks.</string>
+    <string name="gender_vision_status_needs_capture">Screen capture permission required to start live in-memory protection.</string>
+    <string name="gender_vision_status_paused_screen_off">Paused while screen is off (battery saver)</string>
+    <string name="gender_vision_status_paused_excluded">Paused inside excluded, Quran, or Hisn app</string>
+    <string name="gender_vision_status_paused_secure">Paused over protected secure window (FLAG_SECURE)</string>
+    <string name="gender_vision_status_off">Inactive</string>
+    <string name="gender_vision_badge_paused">Paused</string>
+    <string name="gender_vision_badge_setup">Needs Permission</string>
+    <string name="gender_vision_target_label">Filter target:</string>
+    <string name="gender_vision_target_female">Women</string>
+    <string name="gender_vision_target_male">Men</string>
+    <string name="gender_vision_target_both">Both</string>
+    <string name="gender_vision_style_label">Blur style:</string>
+    <string name="gender_vision_style_targeted">Targeted Box</string>
+    <string name="gender_vision_style_fullscreen">Full Screen</string>
+    <string name="gender_vision_metric_latency_label">Latency</string>
+    <string name="gender_vision_metric_latency_format">%1$d ms</string>
+    <string name="gender_vision_metric_offline_label">Offline AI</string>
+    <string name="gender_vision_metric_offline_value">100%</string>
+    <string name="gender_vision_metric_disk_label">Disk Writes</string>
+    <string name="gender_vision_metric_disk_value">0</string>
+    <string name="gender_vision_enable_button">Start Gender Vision Shield</string>
+    <string name="gender_vision_grant_overlay_button">Grant Overlay Permission</string>
+    <string name="gender_vision_grant_capture_button">Grant Screen Capture Consent</string>
+    <string name="gender_vision_stop_button">Stop Shield (Cooldown)</string>
+    <string name="gender_vision_excluded_apps_button">Excluded Apps (%1$d)</string>
+    <string name="gender_vision_excluded_apps_title">Excluded Apps for Gender Vision</string>
+    <string name="gender_vision_excluded_apps_hint">Default scope filters all apps universally; Quran, keyboards, and system UI are always excluded. Adding exclusions while active requires cooldown.</string>
+
     <!-- Cooldown Lock -->
     <string name="card_cooldown_title">Anti-Tamper Cooldown Lock (24–72h)</string>
     <string name="cooldown_idle_status">No protection-weakening request pending.</string>

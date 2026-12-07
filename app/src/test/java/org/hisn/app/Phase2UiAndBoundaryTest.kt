@@ -77,6 +77,12 @@ class Phase2UiAndBoundaryTest {
             R.string.metric_safesearch_label,
             R.string.purity_30d_ring_label,
             R.string.purity_90d_ring_label,
+            R.string.card_gender_vision_title,
+            R.string.gender_vision_target_female,
+            R.string.gender_vision_target_male,
+            R.string.gender_vision_target_both,
+            R.string.gender_vision_style_targeted,
+            R.string.gender_vision_style_fullscreen,
         )
         assertTrue(badgeAndMetricIds.all { it != 0 })
     }

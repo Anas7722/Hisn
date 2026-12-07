@@ -17,6 +17,7 @@ enum class CooldownProtectedAction {
     EDIT_BLOCKLIST,
     DISABLE_VPN,
     DISABLE_GRAYSCALE,
+    DISABLE_GENDER_VISION,
     DISABLE_LOCKDOWN,
     REQUEST_UNINSTALL,
 }

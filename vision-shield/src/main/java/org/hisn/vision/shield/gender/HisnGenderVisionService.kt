@@ -175,6 +175,7 @@ class HisnGenderVisionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        val wasRunning = isCaptureRunning
         GenderVisionController.detachService(this)
         unregisterScreenStateReceiver()
         releaseCaptureResources()
@@ -182,6 +183,10 @@ class HisnGenderVisionService : Service() {
         overlayRenderer?.clear()
         runCatching { analyzer?.close() }
         analyzer = null
+        if (wasRunning) {
+            val stillDesired = store?.isDesiredEnabled() == true
+            GenderVisionController.onProjectionRevoked(stillDesired = stillDesired)
+        }
         super.onDestroy()
     }
 

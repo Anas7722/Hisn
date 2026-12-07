@@ -53,7 +53,12 @@ import org.hisn.core.engine.cooldown.CooldownLockStatus
 import org.hisn.core.engine.policy.FortressPolicyStatus
 import org.hisn.core.engine.tamper.TamperReport
 import org.hisn.core.engine.vpn.VpnShieldState
+import org.hisn.vision.shield.GenderTarget
 import org.hisn.vision.shield.GrayscaleActivationMode
+import org.hisn.vision.shield.VisionAppScope
+import org.hisn.vision.shield.ai.VisionBlurStyle
+import org.hisn.vision.shield.gender.GenderVisionActivationMode
+import org.hisn.vision.shield.gender.GenderVisionShieldState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,6 +70,11 @@ fun HisnHomeScreen(
     onToggleVpn: () -> Unit,
     onToggleGrayscale: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onRequestStartGenderVision: () -> Unit = {},
+    onStopGenderVision: () -> Unit = {},
+    onSelectGenderTarget: (GenderTarget) -> Unit = {},
+    onSelectVisionBlurStyle: (VisionBlurStyle) -> Unit = {},
+    onToggleGenderExcludedApp: (String) -> Unit = {},
     onStartCooldown24h: () -> Unit,
     onCancelCooldown: () -> Unit,
     onExecuteApprovedCooldown: () -> Unit,
@@ -313,6 +323,17 @@ fun HisnHomeScreen(
             }
         }
 
+        // 4B. Universal On-Device Gender Vision Shield Card (Phase 3)
+        GenderVisionShieldSection(
+            genderState = uiState.genderVisionState,
+            selectableApps = uiState.selectableApps,
+            onRequestStart = onRequestStartGenderVision,
+            onStop = onStopGenderVision,
+            onSelectTarget = onSelectGenderTarget,
+            onSelectBlurStyle = onSelectVisionBlurStyle,
+            onToggleExcludedApp = onToggleGenderExcludedApp,
+        )
+
         // 5. Anti-Tamper Cooldown Lock Card
         var approvalCodeInput by remember { mutableStateOf("") }
         val cooldownTone = when (val cs = uiState.cooldownStatus) {
@@ -552,6 +573,282 @@ fun HisnHomeScreen(
 
         // 8. Compact Privacy & Platform Footer Card
         HisnSystemFooter(uiState = uiState)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GenderVisionShieldSection(
+    genderState: GenderVisionShieldState,
+    selectableApps: List<org.hisn.core.engine.lockdown.SelectableAppInfo>,
+    onRequestStart: () -> Unit,
+    onStop: () -> Unit,
+    onSelectTarget: (GenderTarget) -> Unit,
+    onSelectBlurStyle: (VisionBlurStyle) -> Unit,
+    onToggleExcludedApp: (String) -> Unit,
+) {
+    var showExcludedAppsDialog by remember { mutableStateOf(false) }
+    val excludedSet = (genderState.appScope as? VisionAppScope.ExcludePackages)?.excluded.orEmpty()
+
+    if (showExcludedAppsDialog) {
+        AlertDialog(
+            onDismissRequest = { showExcludedAppsDialog = false },
+            containerColor = HisnBrandColors.DeepNavy,
+            titleContentColor = HisnBrandColors.PureWhite,
+            textContentColor = HisnBrandColors.MutedText,
+            title = {
+                Text(
+                    text = stringResource(R.string.gender_vision_excluded_apps_title),
+                    color = HisnBrandColors.PureWhite,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.gender_vision_excluded_apps_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HisnBrandColors.MutedText,
+                    )
+                    if (selectableApps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.lockdown_no_selectable_apps),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = HisnBrandColors.PureWhite,
+                        )
+                    } else {
+                        for (app in selectableApps) {
+                            val excluded = app.packageName in excludedSet
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = excluded,
+                                    onCheckedChange = { onToggleExcludedApp(app.packageName) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = HisnBrandColors.PremiumGold,
+                                        uncheckedColor = HisnBrandColors.MutedText,
+                                        checkmarkColor = HisnBrandColors.OnGold,
+                                    ),
+                                )
+                                Text(
+                                    text = app.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = HisnBrandColors.PureWhite,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExcludedAppsDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.dialog_done_button),
+                        color = HisnBrandColors.Turquoise,
+                    )
+                }
+            },
+        )
+    }
+
+    val (badgeText, badgeTone) = when (genderState.activationMode) {
+        GenderVisionActivationMode.ACTIVE_TARGETED_BLUR,
+        GenderVisionActivationMode.ACTIVE_FULL_SCREEN_BLUR,
+        -> stringResource(R.string.badge_active) to BadgeTone.ACTIVE_TURQUOISE
+        GenderVisionActivationMode.NEEDS_OVERLAY_PERMISSION,
+        GenderVisionActivationMode.NEEDS_CAPTURE_CONSENT,
+        -> stringResource(R.string.gender_vision_badge_setup) to BadgeTone.GOLD_ACCENT
+        GenderVisionActivationMode.PAUSED_SCREEN_OFF,
+        GenderVisionActivationMode.PAUSED_EXCLUDED_APP,
+        GenderVisionActivationMode.PAUSED_SECURE_WINDOW,
+        -> stringResource(R.string.gender_vision_badge_paused) to BadgeTone.GOLD_ACCENT
+        GenderVisionActivationMode.DISABLED -> stringResource(R.string.badge_inactive) to BadgeTone.MUTED
+    }
+
+    val statusText = when (genderState.activationMode) {
+        GenderVisionActivationMode.ACTIVE_TARGETED_BLUR ->
+            stringResource(R.string.gender_vision_status_active_targeted)
+        GenderVisionActivationMode.ACTIVE_FULL_SCREEN_BLUR ->
+            stringResource(R.string.gender_vision_status_active_full)
+        GenderVisionActivationMode.NEEDS_OVERLAY_PERMISSION ->
+            stringResource(R.string.gender_vision_status_needs_overlay)
+        GenderVisionActivationMode.NEEDS_CAPTURE_CONSENT ->
+            stringResource(R.string.gender_vision_status_needs_capture)
+        GenderVisionActivationMode.PAUSED_SCREEN_OFF ->
+            stringResource(R.string.gender_vision_status_paused_screen_off)
+        GenderVisionActivationMode.PAUSED_EXCLUDED_APP ->
+            stringResource(R.string.gender_vision_status_paused_excluded)
+        GenderVisionActivationMode.PAUSED_SECURE_WINDOW ->
+            stringResource(R.string.gender_vision_status_paused_secure)
+        GenderVisionActivationMode.DISABLED ->
+            stringResource(R.string.gender_vision_status_off)
+    }
+
+    HisnSectionCard(
+        title = stringResource(R.string.card_gender_vision_title),
+        badgeText = badgeText,
+        badgeTone = badgeTone,
+        isHighlighted = genderState.isActive,
+    ) {
+        Text(
+            text = stringResource(R.string.gender_vision_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = HisnBrandColors.MutedText,
+        )
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (genderState.isActive) HisnBrandColors.PureWhite else HisnBrandColors.MutedText,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HisnMetricChip(
+                label = stringResource(R.string.gender_vision_metric_latency_label),
+                value = stringResource(
+                    R.string.gender_vision_metric_latency_format,
+                    genderState.metrics.lastLatencyMs,
+                ),
+                accentColor = HisnBrandColors.Turquoise,
+                modifier = Modifier.weight(1f),
+            )
+            HisnMetricChip(
+                label = stringResource(R.string.gender_vision_metric_offline_label),
+                value = stringResource(R.string.gender_vision_metric_offline_value),
+                accentColor = HisnBrandColors.PremiumGold,
+                modifier = Modifier.weight(1f),
+            )
+            HisnMetricChip(
+                label = stringResource(R.string.gender_vision_metric_disk_label),
+                value = stringResource(R.string.gender_vision_metric_disk_value),
+                accentColor = HisnBrandColors.PureWhite,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Text(
+            text = stringResource(R.string.gender_vision_target_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = HisnBrandColors.MutedText,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val targets = listOf(
+                GenderTarget.FEMALE to R.string.gender_vision_target_female,
+                GenderTarget.MALE to R.string.gender_vision_target_male,
+                GenderTarget.BOTH to R.string.gender_vision_target_both,
+            )
+            for ((target, labelRes) in targets) {
+                val selected = genderState.target == target
+                OutlinedButton(
+                    onClick = { onSelectTarget(target) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (selected) HisnBrandColors.Turquoise else HisnBrandColors.CardBorder,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) HisnBrandColors.TurquoiseDim else HisnBrandColors.DeepNavyElevated,
+                        contentColor = if (selected) HisnBrandColors.Turquoise else HisnBrandColors.PureWhite,
+                    ),
+                ) {
+                    Text(text = stringResource(labelRes))
+                }
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.gender_vision_style_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = HisnBrandColors.MutedText,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val styles = listOf(
+                VisionBlurStyle.TARGETED_BOUNDING_BOX to R.string.gender_vision_style_targeted,
+                VisionBlurStyle.FULL_SCREEN to R.string.gender_vision_style_fullscreen,
+            )
+            for ((style, labelRes) in styles) {
+                val selected = genderState.blurStyle == style
+                OutlinedButton(
+                    onClick = { onSelectBlurStyle(style) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (selected) HisnBrandColors.PremiumGold else HisnBrandColors.CardBorder,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) HisnBrandColors.PremiumGoldDim else HisnBrandColors.DeepNavyElevated,
+                        contentColor = if (selected) HisnBrandColors.PremiumGold else HisnBrandColors.PureWhite,
+                    ),
+                ) {
+                    Text(text = stringResource(labelRes))
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!genderState.isActive) {
+                val actionRes = when (genderState.activationMode) {
+                    GenderVisionActivationMode.NEEDS_OVERLAY_PERMISSION ->
+                        R.string.gender_vision_grant_overlay_button
+                    GenderVisionActivationMode.NEEDS_CAPTURE_CONSENT ->
+                        R.string.gender_vision_grant_capture_button
+                    else -> R.string.gender_vision_enable_button
+                }
+                Button(
+                    onClick = onRequestStart,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HisnBrandColors.Turquoise,
+                        contentColor = HisnBrandColors.OnTurquoise,
+                    ),
+                ) {
+                    Text(text = stringResource(actionRes))
+                }
+            } else {
+                Button(
+                    onClick = onStop,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HisnBrandColors.DeepNavyElevated,
+                        contentColor = HisnBrandColors.PureWhite,
+                    ),
+                ) {
+                    Text(text = stringResource(R.string.gender_vision_stop_button))
+                }
+            }
+            OutlinedButton(
+                onClick = { showExcludedAppsDialog = true },
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HisnBrandColors.CardBorder),
+            ) {
+                Text(
+                    text = stringResource(R.string.gender_vision_excluded_apps_button, excludedSet.size),
+                    color = HisnBrandColors.MutedText,
+                )
+            }
+        }
     }
 }
 

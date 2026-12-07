@@ -32,7 +32,13 @@ import org.hisn.recovery.domain.RescueMode
 import org.hisn.recovery.domain.companion.CompanionApprovalCodeGenerator
 import org.hisn.recovery.domain.companion.CompanionPairingSecret
 import org.hisn.recovery.domain.companion.CompanionSignalType
+import org.hisn.vision.shield.GenderTarget
 import org.hisn.vision.shield.GrayscaleModeEngine
+import org.hisn.vision.shield.VisionAppScope
+import org.hisn.vision.shield.ai.VisionBlurStyle
+import org.hisn.vision.shield.gender.GenderVisionActivationMode
+import org.hisn.vision.shield.gender.GenderVisionEngine
+import org.hisn.vision.shield.gender.GenderVisionStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -478,5 +484,135 @@ class ShieldViewModelTest {
 
         vm.onApplyRecommendation(ProactiveRecommendation.PREPARE_DOPAMINE_ALTERNATIVES) {}
         assertEquals(1, vm.phase2State.value.scrollToDopamineSignal)
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.Q])
+    fun `gender vision flow requires overlay then capture consent, and disabling or narrowing is gated by 24h cooldown`() = runTest(testDispatcher) {
+        var elapsedMs = 1_000L
+        val app = RuntimeEnvironment.getApplication()
+        val clock = object : MonotonicClockProvider {
+            override fun currentSnapshot() = MonotonicClockSnapshot(elapsedMs, bootCount = 1)
+        }
+        val cooldownManager = CooldownLockManager(InMemoryCooldownStore(), clock)
+        var overlayGranted = false
+        val genderStore = GenderVisionStore(app, "gender_vm_test")
+        val genderEngine = GenderVisionEngine(
+            context = app,
+            store = genderStore,
+            overlayPermissionReader = { overlayGranted },
+            captureConsentIntentFactory = { android.content.Intent("test.consent.ACTION") },
+        )
+
+        val vm = ShieldViewModel(
+            application = app,
+            policyController = FakePolicyController(),
+            cooldownManager = cooldownManager,
+            tamperStateStore = TamperStateStore(app, "tamper_gender_vm"),
+            lockdownStore = LockdownWindowStore(app, "lockdown_gender_vm"),
+            grayscaleEngine = GrayscaleModeEngine(
+                accessibilityEnabledReader = { true },
+                onConfigurationChanged = {},
+            ),
+            genderVisionEngine = genderEngine,
+            lockdownTimeProvider = { TimeOfDay(12, 0) },
+            elapsedMsProvider = { elapsedMs },
+            vpnRunningReader = { false },
+            ioDispatcher = testDispatcher,
+            companionGate = CompanionCooldownGate(
+                cooldownLockManager = cooldownManager,
+                gateStore = SharedPrefsCompanionGateStore(app, "gate_gender_vm"),
+                challengeIdGenerator = { 555666 },
+            ),
+            vaultOpener = null,
+        )
+        try {
+            advanceUntilIdle()
+            assertEquals(GenderVisionActivationMode.DISABLED, vm.uiState.value.genderVisionState.activationMode)
+
+            // 1. Missing overlay permission -> launches overlay settings intent
+            var overlayLaunched = false
+            var consentLaunched = false
+            vm.onRequestStartGenderVision(
+                launchOverlayPermission = { overlayLaunched = true },
+                launchCaptureConsent = { consentLaunched = true },
+            )
+            advanceUntilIdle()
+            assertTrue(overlayLaunched)
+            assertFalse(consentLaunched)
+            assertEquals(
+                GenderVisionActivationMode.NEEDS_OVERLAY_PERMISSION,
+                vm.uiState.value.genderVisionState.activationMode,
+            )
+
+            // 2. Grant overlay -> launches screen capture consent intent
+            overlayGranted = true
+            vm.refreshAllStatuses()
+            advanceUntilIdle()
+            assertEquals(
+                GenderVisionActivationMode.NEEDS_CAPTURE_CONSENT,
+                vm.uiState.value.genderVisionState.activationMode,
+            )
+
+            overlayLaunched = false
+            vm.onRequestStartGenderVision(
+                launchOverlayPermission = { overlayLaunched = true },
+                launchCaptureConsent = { consentLaunched = true },
+            )
+            advanceUntilIdle()
+            assertFalse(overlayLaunched)
+            assertTrue(consentLaunched)
+
+            // 3. Grant capture consent -> active immediately (safe direction)
+            vm.onScreenCaptureConsentResult(android.app.Activity.RESULT_OK, android.content.Intent("granted"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.genderVisionState.isActive)
+            assertEquals(
+                GenderVisionActivationMode.ACTIVE_TARGETED_BLUR,
+                vm.uiState.value.genderVisionState.activationMode,
+            )
+
+            // 4. Widening to BOTH & switching blur style are immediate
+            vm.onSelectGenderTarget(GenderTarget.BOTH)
+            vm.onSelectVisionBlurStyle(VisionBlurStyle.FULL_SCREEN)
+            advanceUntilIdle()
+            assertEquals(GenderTarget.BOTH, vm.uiState.value.genderVisionState.target)
+            assertEquals(VisionBlurStyle.FULL_SCREEN, vm.uiState.value.genderVisionState.blurStyle)
+
+            // 5. Narrowing from BOTH to FEMALE while active MUST trigger 24h cooldown
+            vm.onSelectGenderTarget(GenderTarget.FEMALE)
+            advanceUntilIdle()
+            assertEquals(GenderTarget.BOTH, vm.uiState.value.genderVisionState.target)
+            val lock1 = vm.uiState.value.cooldownStatus as CooldownLockStatus.Locked
+            assertEquals(CooldownProtectedAction.DISABLE_GENDER_VISION, lock1.action)
+
+            // Cancel and test stopping gender shield -> also gated behind 24h cooldown
+            vm.onCancelCooldown()
+            advanceUntilIdle()
+            vm.onStopGenderVision()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.genderVisionState.isActive)
+            val lock2 = vm.uiState.value.cooldownStatus as CooldownLockStatus.Locked
+            assertEquals(CooldownProtectedAction.DISABLE_GENDER_VISION, lock2.action)
+
+            // Advance monotonic clock by 24h -> executes stop cleanly
+            elapsedMs += 24L * CooldownLockManager.MILLIS_PER_HOUR
+            vm.refreshAllStatuses()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.cooldownStatus is CooldownLockStatus.ReadyToApply)
+
+            vm.onExecuteApprovedCooldown()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.genderVisionState.isActive)
+            assertEquals(GenderVisionActivationMode.DISABLED, vm.uiState.value.genderVisionState.activationMode)
+
+            // 6. While inactive, adding/removing excluded apps works immediately
+            vm.onToggleGenderExcludedApp("org.videolan.vlc")
+            advanceUntilIdle()
+            val scope = vm.uiState.value.genderVisionState.appScope as VisionAppScope.ExcludePackages
+            assertTrue("org.videolan.vlc" in scope.excluded)
+        } finally {
+            genderEngine.stopGenderShield()
+        }
     }
 }
