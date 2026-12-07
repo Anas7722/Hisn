@@ -30,6 +30,20 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Prevent parallel KSP variants from reading/writing the same Room schema JSON concurrently.
+tasks.configureEach {
+    if (name == "kspReleaseKotlin" || name == "kspDebugUnitTestKotlin" || name == "kspReleaseUnitTestKotlin") {
+        mustRunAfter("kspDebugKotlin")
+    }
+    if (name == "kspReleaseUnitTestKotlin") {
+        mustRunAfter("kspReleaseKotlin")
+    }
+}
+
 dependencies {
     implementation(project(":recovery-domain"))
     implementation(libs.androidx.core.ktx)

@@ -2,6 +2,8 @@ package org.hisn.core.data.repository
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.hisn.core.data.db.DopamineAlternativeDao
 import org.hisn.core.data.db.DopamineAlternativeEntity
 import org.hisn.core.data.db.TawbahJournalDao
@@ -27,7 +29,9 @@ class DopamineTawbahRepository(
     private val dopamineAlternativeDao: DopamineAlternativeDao,
     private val tawbahJournalDao: TawbahJournalDao,
     private val purityRepository: PurityAndTriggerRepository,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
+    private val writeMutex = Mutex()
 
     fun observeAlternatives(): Flow<List<DopamineAlternativeItem>> {
         return dopamineAlternativeDao.observeAll().map { entities ->
@@ -63,39 +67,48 @@ class DopamineTawbahRepository(
      * Seeds default presets idempotently only when the table is empty.
      */
     suspend fun ensureDefaultPresetsSeeded() {
-        if (dopamineAlternativeDao.countAll() > 0) return
-        val entities = DopamineAlternativesEngine.defaultPresets().map { item ->
-            DopamineAlternativeEntity(
-                presetCode = item.preset?.name,
-                customTitle = null,
-                categoryCode = item.category.name,
-                isCustom = false,
-                sortOrder = item.sortOrder,
-                usageCount = 0,
-                isActive = true,
-            )
+        writeMutex.withLock {
+            runInTransaction {
+                if (dopamineAlternativeDao.countAll() > 0) return@runInTransaction
+                val entities = DopamineAlternativesEngine.defaultPresets().map { item ->
+                    DopamineAlternativeEntity(
+                        presetCode = item.preset?.name,
+                        customTitle = null,
+                        categoryCode = item.category.name,
+                        isCustom = false,
+                        sortOrder = item.sortOrder,
+                        usageCount = 0,
+                        isActive = true,
+                    )
+                }
+                dopamineAlternativeDao.insertAllIgnore(entities)
+            }
         }
-        dopamineAlternativeDao.insertAll(entities)
     }
 
     suspend fun addCustomAlternative(
         title: String,
         category: DopamineCategory = DopamineCategory.CUSTOM,
     ): Long {
-        val trimmed = title.trim()
-        require(trimmed.isNotEmpty()) { "Custom dopamine alternative title must not be blank" }
-        val nextSortOrder = dopamineAlternativeDao.countAll() + 1
-        return dopamineAlternativeDao.insert(
-            DopamineAlternativeEntity(
-                presetCode = null,
-                customTitle = trimmed,
-                categoryCode = category.name,
-                isCustom = true,
-                sortOrder = nextSortOrder,
-                usageCount = 0,
-                isActive = true,
-            ),
-        )
+        val sanitized = title.replace(Regex("\\s+"), " ").trim()
+        require(sanitized.isNotEmpty()) { "Custom dopamine alternative title must not be blank" }
+        require(sanitized.length <= MAX_CUSTOM_TITLE_LENGTH) {
+            "Custom dopamine alternative must be at most $MAX_CUSTOM_TITLE_LENGTH characters"
+        }
+        return writeMutex.withLock {
+            val nextSortOrder = (dopamineAlternativeDao.getMaxSortOrder() ?: 0) + 1
+            dopamineAlternativeDao.insert(
+                DopamineAlternativeEntity(
+                    presetCode = null,
+                    customTitle = sanitized,
+                    categoryCode = category.name,
+                    isCustom = true,
+                    sortOrder = nextSortOrder,
+                    usageCount = 0,
+                    isActive = true,
+                ),
+            )
+        }
     }
 
     suspend fun toggleAlternative(id: Long, isActive: Boolean) {
@@ -122,15 +135,19 @@ class DopamineTawbahRepository(
         val gap = requireNotNull(completed.selectedGap)
         val action = completed.recommendedClosure ?: TawbahFlowEngine.recommendedClosureFor(gap)
 
-        tawbahJournalDao.insert(
-            TawbahJournalEntity(
-                epochDay = epochDay,
-                prayedTwoRakaat = completed.prayedTwoRakaat,
-                identifiedGapCode = gap.name,
-                closureActionCode = action.name,
-            ),
-        )
-        purityRepository.recordSlipWithoutZeroing(epochDay)
+        writeMutex.withLock {
+            runInTransaction {
+                tawbahJournalDao.insert(
+                    TawbahJournalEntity(
+                        epochDay = epochDay,
+                        prayedTwoRakaat = completed.prayedTwoRakaat,
+                        identifiedGapCode = gap.name,
+                        closureActionCode = action.name,
+                    ),
+                )
+                purityRepository.recordSlipWithoutZeroingIfClean(epochDay)
+            }
+        }
         return completed
     }
 
@@ -151,5 +168,9 @@ class DopamineTawbahRepository(
             usageCount = usageCount,
             isActive = isActive,
         )
+    }
+
+    companion object {
+        const val MAX_CUSTOM_TITLE_LENGTH: Int = 120
     }
 }

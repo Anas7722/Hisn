@@ -44,9 +44,11 @@ import org.hisn.recovery.domain.TawbahStep
 @Composable
 fun TawbahFlowScreen(
     state: TawbahSessionState,
+    tawbahErrorRes: Int? = null,
     onAcknowledgeIdentity: () -> Unit,
     onConfirmRepentance: (Boolean) -> Unit,
     onSelectGap: (SecurityGapType) -> Unit,
+    onGoBack: () -> Unit = {},
     onCompleteFlow: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -126,7 +128,9 @@ fun TawbahFlowScreen(
                 }
 
                 TawbahStep.RENEW_REPENTANCE_AND_WUDU -> {
-                    var prayed by remember { mutableStateOf(state.prayedTwoRakaat) }
+                    var prayed by remember(state.currentStep, state.prayedTwoRakaat) {
+                        mutableStateOf(state.prayedTwoRakaat)
+                    }
                     HisnSectionCard(
                         title = stringResource(R.string.tawbah_step_2_title),
                         badgeText = "2 / 4",
@@ -236,16 +240,42 @@ fun TawbahFlowScreen(
                 }
             }
 
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, HisnBrandColors.CardBorder),
-            ) {
+            if (tawbahErrorRes != null) {
                 Text(
-                    text = stringResource(R.string.tawbah_cancel_button),
-                    color = HisnBrandColors.MutedText,
+                    text = stringResource(tawbahErrorRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.CalmCoral,
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.currentStep != TawbahStep.SEPARATE_SIN_FROM_IDENTITY) {
+                    OutlinedButton(
+                        onClick = onGoBack,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, HisnBrandColors.CardBorder),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tawbah_back_button),
+                            color = HisnBrandColors.PureWhite,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, HisnBrandColors.CardBorder),
+                ) {
+                    Text(
+                        text = stringResource(R.string.tawbah_cancel_button),
+                        color = HisnBrandColors.MutedText,
+                    )
+                }
             }
         }
     }

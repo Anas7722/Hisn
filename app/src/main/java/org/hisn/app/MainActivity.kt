@@ -42,7 +42,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +54,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.hisn.app.ui.CompanionTabScreen
 import org.hisn.app.ui.EmergencyRescueScreen
 import org.hisn.app.ui.HisnHomeScreen
@@ -68,32 +63,9 @@ import org.hisn.app.ui.TawbahFlowScreen
 import org.hisn.app.ui.components.HisnShieldEmblem
 import org.hisn.app.ui.theme.HisnBrandColors
 import org.hisn.app.ui.theme.HisnTheme
-import org.hisn.core.data.HisnRecoveryVault
-import org.hisn.core.data.LocalStorageConfig
-import org.hisn.core.data.repository.CompanionPairingStatus
-import org.hisn.core.data.repository.GeneratedZeroKnowledgeSignal
 import org.hisn.core.engine.vpn.VpnShieldController
-import org.hisn.recovery.domain.DopamineAlternativesEngine
-import org.hisn.recovery.domain.GapClosureAction
-import org.hisn.recovery.domain.ProactiveRecommendation
-import org.hisn.recovery.domain.PurityCompassionTier
-import org.hisn.recovery.domain.PuritySummary
 import org.hisn.recovery.domain.RescueMode
-import org.hisn.recovery.domain.TawbahFlowEngine
-import org.hisn.recovery.domain.TawbahSessionState
-import org.hisn.recovery.domain.TriggerInsightReport
-import org.hisn.recovery.domain.TriggerLogEntry
-import org.hisn.recovery.domain.companion.CompanionSignalType
-import org.hisn.recovery.domain.companion.DecodedCompanionSignal
-import java.time.LocalDate
-import java.time.LocalTime
 import java.util.Locale
-
-enum class HisnTab {
-    SHIELD,
-    RECOVERY,
-    COMPANION,
-}
 
 class MainActivity : ComponentActivity() {
 
@@ -101,7 +73,6 @@ class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(newBase: Context) {
         val arabicLocale = Locale("ar")
-        Locale.setDefault(arabicLocale)
         val config = Configuration(newBase.resources.configuration)
         config.setLocale(arabicLocale)
         config.setLayoutDirection(arabicLocale)
@@ -111,7 +82,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val storage = LocalStorageConfig()
         val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val stepDetectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
         val stepCounterSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
@@ -119,21 +89,10 @@ class MainActivity : ComponentActivity() {
         val hasHardwareStepSensor = activeStepSensor != null
 
         setContent {
-            val scope = rememberCoroutineScope()
             val lifecycleOwner = LocalLifecycleOwner.current
             val uiState by viewModel.uiState.collectAsState()
+            val phase2State by viewModel.phase2State.collectAsState()
             val vpnState by VpnShieldController.state.collectAsState()
-
-            var selectedTab by remember { mutableStateOf(HisnTab.SHIELD) }
-            var phase2Container by remember { mutableStateOf<HisnRecoveryVault?>(null) }
-            var activeTawbahSession by remember { mutableStateOf<TawbahSessionState?>(null) }
-            var triggerSavedFeedback by remember { mutableStateOf(false) }
-
-            var currentPairingCode by remember { mutableStateOf<String?>(null) }
-            var lastGeneratedSignal by remember { mutableStateOf<GeneratedZeroKnowledgeSignal?>(null) }
-            var lastDecodedSignal by remember { mutableStateOf<DecodedCompanionSignal?>(null) }
-            var lastIssuedApprovalCode by remember { mutableStateOf<String?>(null) }
-            var companionError by remember { mutableStateOf<String?>(null) }
 
             var hasActivityRecognitionPermission by remember {
                 mutableStateOf(isActivityRecognitionGranted())
@@ -151,88 +110,6 @@ class MainActivity : ComponentActivity() {
                 if (result.resultCode == Activity.RESULT_OK) {
                     viewModel.onVpnConsentGranted()
                 }
-            }
-
-            LaunchedEffect(Unit) {
-                val container = withContext(Dispatchers.IO) {
-                    HisnRecoveryVault.openEncrypted(
-                        context = applicationContext,
-                        config = storage,
-                    )
-                }
-                phase2Container = container
-            }
-
-            DisposableEffect(Unit) {
-                onDispose {
-                    phase2Container?.close()
-                }
-            }
-
-            val defaultPuritySummary = remember {
-                PuritySummary(
-                    window30Percent = 100,
-                    window90Percent = 100,
-                    cleanDaysIn30 = 0,
-                    trackedDaysIn30 = 0,
-                    cleanDaysIn90 = 0,
-                    trackedDaysIn90 = 0,
-                    totalUrgesOvercome = 0,
-                    compassionTier = PurityCompassionTier.FRESH_START,
-                )
-            }
-            val defaultTriggerInsights = remember {
-                TriggerInsightReport(
-                    totalEntries = 0,
-                    urgesOvercomeCount = 0,
-                    slipsCount = 0,
-                    resistanceRatePercent = 100,
-                    dominantTimeBucket = null,
-                    dominantEmotion = null,
-                    dominantSource = null,
-                    recommendations = emptyList(),
-                )
-            }
-            val defaultPairingStatus = remember {
-                CompanionPairingStatus(
-                    isPaired = false,
-                    pairFingerprintHex = "",
-                    requireApprovalForUnlock = false,
-                    lastOutboundSequence = 0,
-                    lastInboundSequence = 0,
-                )
-            }
-
-            val puritySummary by remember(phase2Container) {
-                phase2Container?.purityAndTriggerRepository?.observePuritySummary {
-                    LocalDate.now().toEpochDay()
-                } ?: flowOf(defaultPuritySummary)
-            }.collectAsState(initial = defaultPuritySummary)
-
-            val triggerInsights by remember(phase2Container) {
-                phase2Container?.purityAndTriggerRepository?.observeTriggerInsights()
-                    ?: flowOf(defaultTriggerInsights)
-            }.collectAsState(initial = defaultTriggerInsights)
-
-            val alternatives by remember(phase2Container) {
-                phase2Container?.dopamineTawbahRepository?.observeAlternatives()
-                    ?: flowOf(DopamineAlternativesEngine.defaultPresets())
-            }.collectAsState(initial = DopamineAlternativesEngine.defaultPresets())
-
-            val rescueTop3 by remember(phase2Container) {
-                phase2Container?.dopamineTawbahRepository?.observeEmergencyRescueTop3()
-                    ?: flowOf(DopamineAlternativesEngine.defaultPresets().take(3))
-            }.collectAsState(initial = DopamineAlternativesEngine.defaultPresets().take(3))
-
-            val pairingStatus by remember(phase2Container) {
-                phase2Container?.companionRepository?.observeStatus()
-                    ?: flowOf(defaultPairingStatus)
-            }.collectAsState(initial = defaultPairingStatus)
-
-            LaunchedEffect(phase2Container, pairingStatus.isPaired) {
-                val repo = phase2Container?.companionRepository ?: return@LaunchedEffect
-                currentPairingCode = withContext(Dispatchers.IO) { repo.currentPairingCodeOrNull() }
-                viewModel.setRequireCompanionApproval(pairingStatus.requireApprovalForUnlock)
             }
 
             DisposableEffect(lifecycleOwner) {
@@ -310,13 +187,13 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = HisnBrandColors.MidnightBackground,
                     ) {
-                        val tawbah = activeTawbahSession
+                        val tawbah = phase2State.activeTawbahSession
                     when {
                         rescueSession != null -> {
                             EmergencyRescueScreen(
                                 state = rescueSession,
                                 isStepSensorActive = isStepSensorActive,
-                                topAlternatives = rescueTop3,
+                                topAlternatives = phase2State.rescueTop3,
                                 onSelectMode = { mode ->
                                     if (mode == RescueMode.PHYSICAL_40_STEPS &&
                                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -328,12 +205,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel.onSwitchRescueMode(mode)
                                 },
                                 onLogFallbackStep = { viewModel.onRecordRescueSteps(1) },
-                                onMarkAlternativeUsed = { altId ->
-                                    val repo = phase2Container?.dopamineTawbahRepository ?: return@EmergencyRescueScreen
-                                    scope.launch(Dispatchers.IO) {
-                                        repo.markAlternativeUsed(altId)
-                                    }
-                                },
+                                onMarkAlternativeUsed = { altId -> viewModel.onMarkAlternativeUsed(altId) },
                                 onClose = { viewModel.onCloseRescueIfCompleted() },
                             )
                         }
@@ -341,56 +213,17 @@ class MainActivity : ComponentActivity() {
                         tawbah != null -> {
                             TawbahFlowScreen(
                                 state = tawbah,
-                                onAcknowledgeIdentity = {
-                                    activeTawbahSession = TawbahFlowEngine.acknowledgeIdentitySeparation(tawbah)
-                                },
-                                onConfirmRepentance = { prayed ->
-                                    activeTawbahSession = TawbahFlowEngine.confirmRepentanceReminder(tawbah, prayed)
-                                },
-                                onSelectGap = { gap ->
-                                    activeTawbahSession = TawbahFlowEngine.selectSecurityGap(tawbah, gap)
-                                },
+                                tawbahErrorRes = phase2State.tawbahErrorRes,
+                                onAcknowledgeIdentity = { viewModel.onAcknowledgeTawbahIdentity() },
+                                onConfirmRepentance = { prayed -> viewModel.onConfirmTawbahRepentance(prayed) },
+                                onSelectGap = { gap -> viewModel.onSelectTawbahGap(gap) },
+                                onGoBack = { viewModel.onGoBackTawbahStep() },
                                 onCompleteFlow = {
-                                    val repo = phase2Container?.dopamineTawbahRepository ?: return@TawbahFlowScreen
-                                    val action = tawbah.recommendedClosure
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            repo.completeTawbahSession(
-                                                epochDay = LocalDate.now().toEpochDay(),
-                                                state = tawbah,
-                                            )
-                                        }
-                                        activeTawbahSession = null
-                                        when (action) {
-                                            GapClosureAction.ENABLE_DARK_HOURS_LOCKDOWN -> {
-                                                viewModel.enableLockdownFromRecovery()
-                                                selectedTab = HisnTab.SHIELD
-                                            }
-                                            GapClosureAction.ENABLE_GRAYSCALE_SHIELD -> {
-                                                viewModel.enableGrayscaleFromRecovery()
-                                                selectedTab = HisnTab.SHIELD
-                                            }
-                                            GapClosureAction.ACTIVATE_NETWORK_SHIELD -> {
-                                                if (!vpnState.isRunning) {
-                                                    viewModel.onToggleVpn { consent ->
-                                                        vpnConsentLauncher.launch(consent)
-                                                    }
-                                                }
-                                                selectedTab = HisnTab.SHIELD
-                                            }
-                                            GapClosureAction.STRENGTHEN_COOLDOWN_LOCK -> {
-                                                selectedTab = HisnTab.SHIELD
-                                            }
-                                            GapClosureAction.USE_RESCUE_AND_REST -> {
-                                                viewModel.onStartRescue(RescueMode.BREATHING_4_7_8)
-                                            }
-                                            GapClosureAction.ADD_DOPAMINE_ALTERNATIVE, null -> {
-                                                selectedTab = HisnTab.RECOVERY
-                                            }
-                                        }
+                                    viewModel.onCompleteTawbahFlow { consent ->
+                                        vpnConsentLauncher.launch(consent)
                                     }
                                 },
-                                onCancel = { activeTawbahSession = null },
+                                onCancel = { viewModel.onCancelTawbahFlow() },
                             )
                         }
 
@@ -403,7 +236,7 @@ class MainActivity : ComponentActivity() {
                                         contentColor = HisnBrandColors.PureWhite,
                                     ) {
                                         HisnTab.entries.forEach { tab ->
-                                            val selected = selectedTab == tab
+                                            val selected = phase2State.selectedTab == tab
                                             val labelRes = when (tab) {
                                                 HisnTab.SHIELD -> R.string.nav_tab_shield
                                                 HisnTab.RECOVERY -> R.string.nav_tab_recovery
@@ -411,7 +244,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             NavigationBarItem(
                                                 selected = selected,
-                                                onClick = { selectedTab = tab },
+                                                onClick = { viewModel.onSelectTab(tab) },
                                                 icon = {
                                                     Box(
                                                         modifier = Modifier
@@ -447,7 +280,7 @@ class MainActivity : ComponentActivity() {
                                         .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 28.dp),
                                     verticalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
-                                    if (selectedTab != HisnTab.SHIELD) {
+                                    if (phase2State.selectedTab != HisnTab.SHIELD) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -460,7 +293,7 @@ class MainActivity : ComponentActivity() {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = stringResource(
-                                                        if (selectedTab == HisnTab.RECOVERY) {
+                                                        if (phase2State.selectedTab == HisnTab.RECOVERY) {
                                                             R.string.nav_tab_recovery
                                                         } else {
                                                             R.string.nav_tab_companion
@@ -470,7 +303,13 @@ class MainActivity : ComponentActivity() {
                                                     color = HisnBrandColors.PureWhite,
                                                 )
                                                 Text(
-                                                    text = stringResource(R.string.home_subtitle),
+                                                    text = stringResource(
+                                                        if (phase2State.selectedTab == HisnTab.RECOVERY) {
+                                                            R.string.nav_recovery_subtitle
+                                                        } else {
+                                                            R.string.nav_companion_subtitle
+                                                        },
+                                                    ),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = HisnBrandColors.MutedText,
                                                 )
@@ -478,12 +317,12 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    when (selectedTab) {
+                                    when (phase2State.selectedTab) {
                                         HisnTab.SHIELD -> {
                                             HisnHomeScreen(
                                                 uiState = uiState,
                                                 vpnState = vpnState,
-                                                purityPercentOverride = puritySummary.window30Percent,
+                                                purityPercentOverride = phase2State.puritySummary.window30Percent,
                                                 onStartRescue = {
                                                     viewModel.onStartRescue(RescueMode.BREATHING_4_7_8)
                                                 },
@@ -502,216 +341,73 @@ class MainActivity : ComponentActivity() {
                                                 onCancelCooldown = { viewModel.onCancelCooldown() },
                                                 onExecuteApprovedCooldown = { viewModel.onExecuteApprovedCooldown() },
                                                 onVerifyCompanionApprovalAndExecute = { code ->
-                                                    val repo = phase2Container?.companionRepository
-                                                    viewModel.onVerifyAndExecuteApprovedCooldown(code) { cId, submitted ->
-                                                        repo?.verifyApprovalCode(cId, submitted) == true
-                                                    }
+                                                    viewModel.onVerifyAndExecuteApprovedCooldown(code)
                                                 },
                                                 onToggleLockdown = { viewModel.onToggleLockdown() },
                                                 onToggleLockdownApp = { pkg -> viewModel.onToggleLockdownApp(pkg) },
                                                 onApplyPolicies = { viewModel.onApplyPolicies() },
                                                 onRefreshStatus = { viewModel.refreshAllStatuses() },
+                                                openLockdownAppsDialogSignal = phase2State.openLockdownAppsDialogSignal,
                                             )
                                         }
 
                                         HisnTab.RECOVERY -> {
                                             RecoveryTabScreen(
-                                                isDbReady = phase2Container != null,
-                                                puritySummary = puritySummary,
-                                                triggerInsights = triggerInsights,
-                                                alternatives = alternatives,
-                                                triggerSavedFeedbackVisible = triggerSavedFeedback,
-                                                onRecordCleanDay = {
-                                                    val repo = phase2Container?.purityAndTriggerRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch(Dispatchers.IO) {
-                                                        repo.recordCleanDay(LocalDate.now().toEpochDay())
-                                                    }
-                                                },
-                                                onRecordUrgeOvercome = {
-                                                    val repo = phase2Container?.purityAndTriggerRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch(Dispatchers.IO) {
-                                                        repo.recordUrgeOvercome(LocalDate.now().toEpochDay())
-                                                    }
-                                                },
-                                                onStartTawbahFlow = {
-                                                    activeTawbahSession = TawbahFlowEngine.start()
-                                                },
+                                                isDbReady = phase2State.isDbReady,
+                                                vaultErrorRes = phase2State.vaultErrorRes,
+                                                puritySummary = phase2State.puritySummary,
+                                                purityFeedbackRes = phase2State.purityFeedbackRes,
+                                                triggerInsights = phase2State.triggerInsights,
+                                                alternatives = phase2State.alternatives,
+                                                triggerSavedFeedbackVisible = phase2State.triggerSavedFeedbackVisible,
+                                                dopamineErrorRes = phase2State.dopamineErrorRes,
+                                                scrollToDopamineSignal = phase2State.scrollToDopamineSignal,
+                                                onRetryOpenVault = { viewModel.retryOpenRecoveryVault() },
+                                                onRecordCleanDay = { viewModel.onRecordCleanDay() },
+                                                onRecordUrgeOvercome = { viewModel.onRecordUrgeOvercome() },
+                                                onStartTawbahFlow = { viewModel.onStartTawbahFlow() },
                                                 onSaveTrigger = { emotion, source, outcome ->
-                                                    val repo = phase2Container?.purityAndTriggerRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) {
-                                                            repo.logTrigger(
-                                                                TriggerLogEntry(
-                                                                    epochDay = LocalDate.now().toEpochDay(),
-                                                                    hourOfDay = LocalTime.now().hour,
-                                                                    emotion = emotion,
-                                                                    source = source,
-                                                                    outcome = outcome,
-                                                                ),
-                                                            )
-                                                        }
-                                                        triggerSavedFeedback = true
-                                                    }
+                                                    viewModel.onSaveTrigger(emotion, source, outcome)
                                                 },
                                                 onApplyRecommendation = { rec ->
-                                                    when (rec) {
-                                                        ProactiveRecommendation.ENABLE_DARK_HOURS_LOCKDOWN -> {
-                                                            viewModel.enableLockdownFromRecovery()
-                                                            selectedTab = HisnTab.SHIELD
-                                                        }
-                                                        ProactiveRecommendation.ENABLE_GRAYSCALE_SHIELD -> {
-                                                            viewModel.enableGrayscaleFromRecovery()
-                                                            selectedTab = HisnTab.SHIELD
-                                                        }
-                                                        ProactiveRecommendation.STRENGTHEN_NETWORK_SHIELD -> {
-                                                            if (!vpnState.isRunning) {
-                                                                viewModel.onToggleVpn { consent ->
-                                                                    vpnConsentLauncher.launch(consent)
-                                                                }
-                                                            }
-                                                            selectedTab = HisnTab.SHIELD
-                                                        }
-                                                        ProactiveRecommendation.USE_RESCUE_BREATHING_90S -> {
-                                                            viewModel.onStartRescue(RescueMode.BREATHING_4_7_8)
-                                                        }
-                                                        ProactiveRecommendation.PREPARE_DOPAMINE_ALTERNATIVES -> Unit
+                                                    viewModel.onApplyRecommendation(rec) { consent ->
+                                                        vpnConsentLauncher.launch(consent)
                                                     }
                                                 },
                                                 onAddCustomAlternative = { title ->
-                                                    val repo = phase2Container?.dopamineTawbahRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch(Dispatchers.IO) {
-                                                        repo.addCustomAlternative(title)
-                                                    }
+                                                    viewModel.onAddCustomAlternative(title)
                                                 },
                                                 onToggleAlternative = { id, active ->
-                                                    val repo = phase2Container?.dopamineTawbahRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch(Dispatchers.IO) {
-                                                        repo.toggleAlternative(id, active)
-                                                    }
+                                                    viewModel.onToggleAlternative(id, active)
                                                 },
                                                 onDeleteCustomAlternative = { id ->
-                                                    val repo = phase2Container?.dopamineTawbahRepository
-                                                        ?: return@RecoveryTabScreen
-                                                    scope.launch(Dispatchers.IO) {
-                                                        repo.deleteCustomAlternative(id)
-                                                    }
+                                                    viewModel.onDeleteCustomAlternative(id)
                                                 },
                                             )
                                         }
 
                                         HisnTab.COMPANION -> {
                                             CompanionTabScreen(
-                                                isDbReady = phase2Container != null,
-                                                pairingStatus = pairingStatus,
-                                                currentPairingCode = currentPairingCode,
-                                                lastGeneratedSignal = lastGeneratedSignal,
-                                                lastDecodedSignal = lastDecodedSignal,
-                                                lastIssuedApprovalCode = lastIssuedApprovalCode,
-                                                companionError = companionError,
-                                                onGeneratePairing = {
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        companionError = null
-                                                        val code = withContext(Dispatchers.IO) {
-                                                            repo.generateNewPairing()
-                                                        }
-                                                        currentPairingCode = code
-                                                    }
-                                                },
-                                                onPairWithCode = { code ->
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        val result = withContext(Dispatchers.IO) {
-                                                            runCatching { repo.pairWithCode(code) }
-                                                        }
-                                                        result.onSuccess {
-                                                            companionError = null
-                                                            currentPairingCode = withContext(Dispatchers.IO) {
-                                                                repo.currentPairingCodeOrNull()
-                                                            }
-                                                        }.onFailure { err ->
-                                                            companionError = err.message ?: err.javaClass.simpleName
-                                                        }
-                                                    }
-                                                },
-                                                onUnpair = {
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) { repo.unpair() }
-                                                        viewModel.setRequireCompanionApproval(false)
-                                                        currentPairingCode = null
-                                                        lastGeneratedSignal = null
-                                                        lastDecodedSignal = null
-                                                        lastIssuedApprovalCode = null
-                                                        companionError = null
-                                                    }
-                                                },
+                                                isDbReady = phase2State.isDbReady,
+                                                vaultErrorRes = phase2State.vaultErrorRes,
+                                                pairingStatus = phase2State.pairingStatus,
+                                                currentPairingCode = phase2State.currentPairingCode,
+                                                lastGeneratedSignal = phase2State.lastGeneratedSignal,
+                                                lastDecodedSignal = phase2State.lastDecodedSignal,
+                                                lastIssuedApprovalCode = phase2State.lastIssuedApprovalCode,
+                                                companionErrorRes = phase2State.companionErrorRes,
+                                                onRetryOpenVault = { viewModel.retryOpenRecoveryVault() },
+                                                onGeneratePairing = { viewModel.onGenerateCompanionPairing() },
+                                                onPairWithCode = { code -> viewModel.onPairWithCode(code) },
+                                                onUnpair = { viewModel.onUnpairCompanion() },
                                                 onToggleRequireApproval = { required ->
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        withContext(Dispatchers.IO) {
-                                                            repo.setRequireApprovalForUnlock(required)
-                                                        }
-                                                        viewModel.setRequireCompanionApproval(required)
-                                                    }
+                                                    viewModel.onToggleRequireCompanionApproval(required)
                                                 },
                                                 onEmitSignal = { signalType ->
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        val result = withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                val challenge =
-                                                                    if (signalType == CompanionSignalType.UNLOCK_APPROVAL_REQUEST &&
-                                                                        uiState.activeChallengeId > 0
-                                                                    ) {
-                                                                        uiState.activeChallengeId
-                                                                    } else {
-                                                                        0
-                                                                    }
-                                                                repo.emitSymbolicSignal(signalType, challenge)
-                                                            }
-                                                        }
-                                                        result.onSuccess { signal ->
-                                                            companionError = null
-                                                            lastGeneratedSignal = signal
-                                                        }.onFailure { err ->
-                                                            companionError = err.message ?: err.javaClass.simpleName
-                                                        }
-                                                    }
+                                                    viewModel.onEmitCompanionSignal(signalType)
                                                 },
                                                 onDecryptToken = { token ->
-                                                    val repo = phase2Container?.companionRepository
-                                                        ?: return@CompanionTabScreen
-                                                    scope.launch {
-                                                        val result = withContext(Dispatchers.IO) {
-                                                            runCatching {
-                                                                val decoded = repo.decryptIncomingToken(token)
-                                                                val approval = if (decoded.challengeId > 0) {
-                                                                    repo.deriveApprovalCodeForCompanion(decoded.challengeId)
-                                                                } else {
-                                                                    null
-                                                                }
-                                                                decoded to approval
-                                                            }
-                                                        }
-                                                        result.onSuccess { (decoded, approval) ->
-                                                            companionError = null
-                                                            lastDecodedSignal = decoded
-                                                            lastIssuedApprovalCode = approval
-                                                        }.onFailure { err ->
-                                                            companionError = err.message ?: err.javaClass.simpleName
-                                                        }
-                                                    }
+                                                    viewModel.onDecryptCompanionToken(token)
                                                 },
                                             )
                                         }

@@ -1,6 +1,9 @@
 package org.hisn.core.data.repository
 
 import android.os.Build
+import androidx.room.withTransaction
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.hisn.core.data.db.HisnDatabase
@@ -8,6 +11,10 @@ import org.hisn.core.data.db.HisnDatabaseFactory
 import org.hisn.recovery.domain.DefaultDopaminePreset
 import org.hisn.recovery.domain.SecurityGapType
 import org.hisn.recovery.domain.TawbahFlowEngine
+import org.hisn.recovery.domain.TriggerEmotion
+import org.hisn.recovery.domain.TriggerLogEntry
+import org.hisn.recovery.domain.TriggerOutcome
+import org.hisn.recovery.domain.TriggerSourceCategory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,14 +36,17 @@ class DopamineTawbahRepositoryTest {
     @Before
     fun setUp() {
         db = HisnDatabaseFactory.createInMemoryForTesting(RuntimeEnvironment.getApplication())
+        val txRunner: suspend (suspend () -> Unit) -> Unit = { block -> db.withTransaction { block() } }
         purityRepo = PurityAndTriggerRepository(
             dailyPurityDao = db.dailyPurityDao(),
             triggerEventDao = db.triggerEventDao(),
+            runInTransaction = txRunner,
         )
         repository = DopamineTawbahRepository(
             dopamineAlternativeDao = db.dopamineAlternativeDao(),
             tawbahJournalDao = db.tawbahJournalDao(),
             purityRepository = purityRepo,
+            runInTransaction = txRunner,
         )
     }
 
@@ -87,5 +97,53 @@ class DopamineTawbahRepositoryTest {
         assertEquals(4, summary.cleanDaysIn30)
         assertEquals(5, summary.trackedDaysIn30)
         assertEquals(80, summary.window30Percent)
+    }
+
+    @Test
+    fun `concurrent preset seeding does not duplicate presets and sortOrder stays monotonic`() = runTest {
+        (1..6).map {
+            async { repository.ensureDefaultPresetsSeeded() }
+        }.awaitAll()
+
+        val seeded = repository.observeAlternatives().first()
+        assertEquals(DefaultDopaminePreset.entries.size, seeded.size)
+
+        val firstId = repository.addCustomAlternative("بديل  أول\nجديد")
+        val secondId = repository.addCustomAlternative("بديل ثاني")
+        repository.deleteCustomAlternative(firstId)
+        val thirdId = repository.addCustomAlternative("بديل ثالث")
+
+        val all = repository.observeAlternatives().first()
+        val second = all.first { it.id == secondId }
+        val third = all.first { it.id == thirdId }
+        assertTrue(third.sortOrder > second.sortOrder)
+    }
+
+    @Test
+    fun `completing Tawbah after TriggerMap slip on same day does not double-count slip`() = runTest {
+        val today = 20055L
+        purityRepo.logTrigger(
+            TriggerLogEntry(
+                epochDay = today,
+                hourOfDay = 23,
+                emotion = TriggerEmotion.LONELINESS,
+                source = TriggerSourceCategory.SHORT_VIDEO_FEED,
+                outcome = TriggerOutcome.SLIP_OCCURRED,
+            ),
+        )
+
+        var flow = TawbahFlowEngine.start()
+        flow = TawbahFlowEngine.acknowledgeIdentitySeparation(flow)
+        flow = TawbahFlowEngine.confirmRepentanceReminder(flow, prayedTwoRakaat = true)
+        flow = TawbahFlowEngine.selectSecurityGap(flow, SecurityGapType.LATE_NIGHT_SOLITUDE)
+        repository.completeTawbahSession(today, flow)
+
+        val dayRecord = db.dailyPurityDao().getByEpochDay(today)
+        assertEquals(1, dayRecord?.slipCount)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `addCustomAlternative rejects titles exceeding 120 characters`() = runTest {
+        repository.addCustomAlternative("أ".repeat(121))
     }
 }

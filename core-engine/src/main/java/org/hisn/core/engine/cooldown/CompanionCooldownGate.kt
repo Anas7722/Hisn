@@ -71,6 +71,21 @@ class CompanionCooldownGate(
         gateStore.setApprovalRequired(required)
     }
 
+    /**
+     * Prevents silently disabling companion approval while a cooldown unlock request is active
+     * unless [allowBypassCooldown] is true (e.g., inside an approved 15m modification window).
+     */
+    fun tryDisableApproval(allowBypassCooldown: Boolean): Boolean {
+        if (!gateStore.isApprovalRequired()) return true
+        val status = cooldownLockManager.inspectStatus()
+        if (!allowBypassCooldown && status !is CooldownLockStatus.Idle) {
+            return false
+        }
+        gateStore.setApprovalRequired(false)
+        gateStore.clearChallengeId()
+        return true
+    }
+
     fun requestUnlockWithChallenge(
         action: CooldownProtectedAction,
         durationHours: Int = CooldownLockManager.DEFAULT_COOLDOWN_HOURS,

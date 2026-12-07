@@ -2,6 +2,7 @@ package org.hisn.core.data.db
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "daily_purity")
@@ -19,7 +20,10 @@ data class DailyPurityEntity(
     val updatedEpochDay: Long,
 )
 
-@Entity(tableName = "trigger_events")
+@Entity(
+    tableName = "trigger_events",
+    indices = [Index(value = ["epoch_day"])],
+)
 data class TriggerEventEntity(
     @PrimaryKey(autoGenerate = true)
     @ColumnInfo(name = "id")
@@ -36,7 +40,10 @@ data class TriggerEventEntity(
     val outcomeCode: String,
 )
 
-@Entity(tableName = "dopamine_alternatives")
+@Entity(
+    tableName = "dopamine_alternatives",
+    indices = [Index(value = ["preset_code"], unique = true)],
+)
 data class DopamineAlternativeEntity(
     @PrimaryKey(autoGenerate = true)
     @ColumnInfo(name = "id")
@@ -89,6 +96,8 @@ data class CompanionConfigEntity(
     val lastOutboundSequence: Int,
     @ColumnInfo(name = "last_inbound_sequence")
     val lastInboundSequence: Int,
+    @ColumnInfo(name = "local_sender_tag")
+    val localSenderTag: Int = 0,
 ) {
     companion object {
         const val SINGLETON_ID: Int = 1

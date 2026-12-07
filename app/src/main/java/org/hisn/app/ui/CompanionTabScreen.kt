@@ -44,12 +44,14 @@ import org.hisn.recovery.domain.companion.DecodedCompanionSignal
 @Composable
 fun CompanionTabScreen(
     isDbReady: Boolean,
+    vaultErrorRes: Int? = null,
     pairingStatus: CompanionPairingStatus,
     currentPairingCode: String?,
     lastGeneratedSignal: GeneratedZeroKnowledgeSignal?,
     lastDecodedSignal: DecodedCompanionSignal?,
     lastIssuedApprovalCode: String?,
-    companionError: String?,
+    companionErrorRes: Int? = null,
+    onRetryOpenVault: () -> Unit = {},
     onGeneratePairing: () -> Unit,
     onPairWithCode: (String) -> Unit,
     onUnpair: () -> Unit,
@@ -63,14 +65,30 @@ fun CompanionTabScreen(
     if (!isDbReady) {
         HisnSectionCard(
             title = stringResource(R.string.card_companion_pairing_title),
-            badgeText = stringResource(R.string.badge_standby),
-            badgeTone = BadgeTone.MUTED,
+            badgeText = if (vaultErrorRes != null) {
+                stringResource(R.string.badge_alert)
+            } else {
+                stringResource(R.string.badge_standby)
+            },
+            badgeTone = if (vaultErrorRes != null) BadgeTone.ALERT_CORAL else BadgeTone.MUTED,
         ) {
             Text(
-                text = stringResource(R.string.recovery_db_loading),
+                text = stringResource(vaultErrorRes ?: R.string.recovery_db_loading),
                 style = MaterialTheme.typography.bodyMedium,
-                color = HisnBrandColors.MutedText,
+                color = if (vaultErrorRes != null) HisnBrandColors.CalmCoral else HisnBrandColors.MutedText,
             )
+            if (vaultErrorRes != null) {
+                OutlinedButton(
+                    onClick = onRetryOpenVault,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, HisnBrandColors.Turquoise),
+                ) {
+                    Text(
+                        text = stringResource(R.string.spike_refresh_button),
+                        color = HisnBrandColors.Turquoise,
+                    )
+                }
+            }
         }
         return
     }
@@ -82,6 +100,21 @@ fun CompanionTabScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (companionErrorRes != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = HisnBrandColors.CalmCoralContainer,
+                border = BorderStroke(1.dp, HisnBrandColors.CalmCoralBorder),
+            ) {
+                Text(
+                    text = stringResource(companionErrorRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.PureWhite,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                )
+            }
+        }
         // 1. Pairing & Zero-Knowledge Approval Policy Card
         HisnSectionCard(
             title = stringResource(R.string.card_companion_pairing_title),
@@ -352,90 +385,94 @@ fun CompanionTabScreen(
         // 3. Companion Receiver: Decrypt incoming token & derive 6-digit approval code
         HisnSectionCard(
             title = stringResource(R.string.card_companion_decoder_title),
-            badgeText = if (lastDecodedSignal != null) {
-                stringResource(R.string.badge_ready)
-            } else {
-                stringResource(R.string.badge_standby)
+            badgeText = when {
+                pairingStatus.requireApprovalForUnlock -> stringResource(R.string.badge_locked)
+                lastDecodedSignal != null -> stringResource(R.string.badge_ready)
+                else -> stringResource(R.string.badge_standby)
             },
-            badgeTone = if (lastDecodedSignal != null) BadgeTone.ACTIVE_TURQUOISE else BadgeTone.MUTED,
+            badgeTone = when {
+                pairingStatus.requireApprovalForUnlock -> BadgeTone.GOLD_ACCENT
+                lastDecodedSignal != null -> BadgeTone.ACTIVE_TURQUOISE
+                else -> BadgeTone.MUTED
+            },
         ) {
-            OutlinedTextField(
-                value = incomingTokenInput,
-                onValueChange = { incomingTokenInput = it },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.companion_incoming_token_hint),
-                        color = HisnBrandColors.MutedText,
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = HisnBrandColors.Turquoise,
-                    unfocusedBorderColor = HisnBrandColors.CardBorder,
-                    focusedTextColor = HisnBrandColors.PureWhite,
-                    unfocusedTextColor = HisnBrandColors.PureWhite,
-                    cursorColor = HisnBrandColors.Turquoise,
-                ),
-            )
-            Button(
-                onClick = { onDecryptToken(incomingTokenInput) },
-                enabled = pairingStatus.isPaired && incomingTokenInput.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = HisnBrandColors.Turquoise,
-                    contentColor = HisnBrandColors.OnTurquoise,
-                    disabledContainerColor = HisnBrandColors.DeepNavyElevated,
-                    disabledContentColor = HisnBrandColors.MutedText.copy(alpha = 0.5f),
-                ),
-            ) {
-                Text(text = stringResource(R.string.companion_decrypt_button))
-            }
-
-            if (lastDecodedSignal != null) {
-                Surface(
+            if (pairingStatus.requireApprovalForUnlock) {
+                Text(
+                    text = stringResource(R.string.companion_decoder_locked_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.MutedText,
+                )
+            } else {
+                OutlinedTextField(
+                    value = incomingTokenInput,
+                    onValueChange = { incomingTokenInput = it },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.companion_incoming_token_hint),
+                            color = HisnBrandColors.MutedText,
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = HisnBrandColors.Turquoise,
+                        unfocusedBorderColor = HisnBrandColors.CardBorder,
+                        focusedTextColor = HisnBrandColors.PureWhite,
+                        unfocusedTextColor = HisnBrandColors.PureWhite,
+                        cursorColor = HisnBrandColors.Turquoise,
+                    ),
+                )
+                Button(
+                    onClick = { onDecryptToken(incomingTokenInput) },
+                    enabled = pairingStatus.isPaired && incomingTokenInput.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = HisnBrandColors.DeepNavyElevated,
-                    border = BorderStroke(1.dp, HisnBrandColors.PremiumGold.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HisnBrandColors.Turquoise,
+                        contentColor = HisnBrandColors.OnTurquoise,
+                        disabledContainerColor = HisnBrandColors.DeepNavyElevated,
+                        disabledContentColor = HisnBrandColors.MutedText.copy(alpha = 0.5f),
+                    ),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Text(text = stringResource(R.string.companion_decrypt_button))
+                }
+
+                if (lastDecodedSignal != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = HisnBrandColors.DeepNavyElevated,
+                        border = BorderStroke(1.dp, HisnBrandColors.PremiumGold.copy(alpha = 0.5f)),
                     ) {
-                        Text(
-                            text = stringResource(
-                                R.string.companion_decoded_result_format,
-                                context.getString(lastDecodedSignal.signalType.labelRes()),
-                                lastDecodedSignal.sequenceNumber,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = HisnBrandColors.PureWhite,
-                        )
-                        if (lastDecodedSignal.challengeId > 0 && lastIssuedApprovalCode != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Text(
                                 text = stringResource(
-                                    R.string.companion_issued_code_format,
-                                    lastDecodedSignal.challengeId,
-                                    lastIssuedApprovalCode,
+                                    R.string.companion_decoded_result_format,
+                                    context.getString(lastDecodedSignal.signalType.labelRes()),
+                                    lastDecodedSignal.sequenceNumber,
                                 ),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = HisnBrandColors.PremiumGold,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = HisnBrandColors.PureWhite,
                             )
+                            if (lastDecodedSignal.challengeId > 0 && lastIssuedApprovalCode != null) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.companion_issued_code_format,
+                                        lastDecodedSignal.challengeId,
+                                        lastIssuedApprovalCode,
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = HisnBrandColors.PremiumGold,
+                                )
+                            }
                         }
                     }
                 }
-            }
-
-            if (companionError != null) {
-                Text(
-                    text = stringResource(R.string.companion_error_format, companionError),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HisnBrandColors.CalmCoral,
-                )
             }
         }
     }

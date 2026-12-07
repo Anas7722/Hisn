@@ -1,6 +1,7 @@
 package org.hisn.app
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
@@ -9,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +19,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.hisn.core.data.HisnRecoveryVault
 import org.hisn.core.data.LocalStorageConfig
+import org.hisn.core.data.repository.CompanionPairingStatus
+import org.hisn.core.data.repository.DopamineTawbahRepository
+import org.hisn.core.data.repository.GeneratedZeroKnowledgeSignal
 import org.hisn.core.engine.TierCapabilitiesProvider
 import org.hisn.core.engine.cooldown.ApprovalCodeVerifier
 import org.hisn.core.engine.cooldown.CompanionCooldownGate
@@ -43,13 +49,31 @@ import org.hisn.core.engine.tamper.TamperDetector
 import org.hisn.core.engine.tamper.TamperReport
 import org.hisn.core.engine.tamper.TamperStateStore
 import org.hisn.core.engine.vpn.VpnShieldController
+import org.hisn.recovery.domain.DopamineAlternativeItem
+import org.hisn.recovery.domain.DopamineAlternativesEngine
 import org.hisn.recovery.domain.EmergencyRescueProtocol
+import org.hisn.recovery.domain.GapClosureAction
+import org.hisn.recovery.domain.ProactiveRecommendation
+import org.hisn.recovery.domain.PurityCompassionTier
 import org.hisn.recovery.domain.PurityScoreCalculator
+import org.hisn.recovery.domain.PuritySummary
 import org.hisn.recovery.domain.RescueMode
 import org.hisn.recovery.domain.RescueSessionState
+import org.hisn.recovery.domain.SecurityGapType
+import org.hisn.recovery.domain.TawbahFlowEngine
+import org.hisn.recovery.domain.TawbahSessionState
+import org.hisn.recovery.domain.TriggerEmotion
+import org.hisn.recovery.domain.TriggerInsightReport
+import org.hisn.recovery.domain.TriggerLogEntry
+import org.hisn.recovery.domain.TriggerOutcome
+import org.hisn.recovery.domain.TriggerSourceCategory
 import org.hisn.recovery.domain.companion.CompanionApprovalCodeGenerator
+import org.hisn.recovery.domain.companion.CompanionSignalType
+import org.hisn.recovery.domain.companion.DecodedCompanionSignal
 import org.hisn.vision.shield.GrayscaleModeEngine
 import org.hisn.vision.shield.GrayscaleShieldState
+import java.time.LocalDate
+import java.time.LocalTime
 
 sealed interface SpikeFeedback {
     data object Applied : SpikeFeedback
@@ -62,6 +86,59 @@ sealed interface SpikeFeedback {
     data object StandardFlavor : SpikeFeedback
     data class Failed(val reason: String) : SpikeFeedback
 }
+
+enum class HisnTab {
+    SHIELD,
+    RECOVERY,
+    COMPANION,
+}
+
+data class Phase2UiState(
+    val selectedTab: HisnTab = HisnTab.SHIELD,
+    val isDbReady: Boolean = false,
+    val vaultErrorRes: Int? = null,
+    val puritySummary: PuritySummary = PuritySummary(
+        window30Percent = 100,
+        window90Percent = 100,
+        cleanDaysIn30 = 0,
+        trackedDaysIn30 = 0,
+        cleanDaysIn90 = 0,
+        trackedDaysIn90 = 0,
+        totalUrgesOvercome = 0,
+        compassionTier = PurityCompassionTier.FRESH_START,
+    ),
+    val purityFeedbackRes: Int? = null,
+    val triggerInsights: TriggerInsightReport = TriggerInsightReport(
+        totalEntries = 0,
+        urgesOvercomeCount = 0,
+        slipsCount = 0,
+        resistanceRatePercent = 100,
+        dominantTimeBucket = null,
+        dominantEmotion = null,
+        dominantSource = null,
+        recommendations = emptyList(),
+    ),
+    val alternatives: List<DopamineAlternativeItem> = DopamineAlternativesEngine.defaultPresets(),
+    val rescueTop3: List<DopamineAlternativeItem> = DopamineAlternativesEngine.defaultPresets().take(3),
+    val triggerSavedFeedbackVisible: Boolean = false,
+    val dopamineErrorRes: Int? = null,
+    val activeTawbahSession: TawbahSessionState? = null,
+    val tawbahErrorRes: Int? = null,
+    val pairingStatus: CompanionPairingStatus = CompanionPairingStatus(
+        isPaired = false,
+        pairFingerprintHex = "",
+        requireApprovalForUnlock = false,
+        lastOutboundSequence = 0,
+        lastInboundSequence = 0,
+    ),
+    val currentPairingCode: String? = null,
+    val lastGeneratedSignal: GeneratedZeroKnowledgeSignal? = null,
+    val lastDecodedSignal: DecodedCompanionSignal? = null,
+    val lastIssuedApprovalCode: String? = null,
+    val companionErrorRes: Int? = null,
+    val scrollToDopamineSignal: Int = 0,
+    val openLockdownAppsDialogSignal: Int = 0,
+)
 
 data class ShieldUiState(
     val isFortress: Boolean,
@@ -111,6 +188,11 @@ class ShieldViewModel(
         gateStore = SharedPrefsCompanionGateStore(application),
         challengeIdGenerator = { CompanionApprovalCodeGenerator.generateChallengeId() },
     ),
+    private val vaultOpener: (suspend (Context, LocalStorageConfig) -> HisnRecoveryVault)? = { ctx, cfg ->
+        HisnRecoveryVault.openEncrypted(ctx, cfg)
+    },
+    private val todayEpochDayProvider: () -> Long = { LocalDate.now().toEpochDay() },
+    private val currentHourProvider: () -> Int = { LocalTime.now().hour },
 ) : AndroidViewModel(application) {
 
     constructor(application: Application) : this(
@@ -123,12 +205,23 @@ class ShieldViewModel(
     private val storage = LocalStorageConfig()
     private val actionMutex = Mutex()
     private var refreshJob: Job? = null
+    private var vaultOpenJob: Job? = null
+    private val vaultObservers = mutableListOf<Job>()
+    private var feedbackResetJob: Job? = null
+
+    @Volatile
+    private var recoveryVault: HisnRecoveryVault? = null
 
     @Volatile
     private var modificationWindowUntilElapsedMs: Long? = null
 
     @Volatile
     private var pendingRemovalPackage: String? = null
+
+    private val _phase2State = MutableStateFlow(Phase2UiState())
+    val phase2State: StateFlow<Phase2UiState> = _phase2State.asStateFlow()
+
+    private val _dayRefreshSignal = MutableStateFlow(0L)
 
     private val _uiState = MutableStateFlow(
         ShieldUiState(
@@ -154,9 +247,115 @@ class ShieldViewModel(
 
     init {
         refreshAllStatuses()
+        openRecoveryVault()
+    }
+
+    fun retryOpenRecoveryVault() {
+        openRecoveryVault()
+    }
+
+    private fun openRecoveryVault() {
+        val opener = vaultOpener ?: return
+        if (recoveryVault != null) return
+        vaultOpenJob?.cancel()
+        vaultOpenJob = viewModelScope.launch {
+            _phase2State.update { it.copy(vaultErrorRes = null) }
+            val result = withContext(ioDispatcher) {
+                runCatching { opener(appContext, storage) }
+            }
+            result.onSuccess { vault ->
+                recoveryVault = vault
+                _phase2State.update { it.copy(isDbReady = true, vaultErrorRes = null) }
+                attachVaultObservers(vault)
+            }.onFailure {
+                _phase2State.update { it.copy(isDbReady = false, vaultErrorRes = R.string.recovery_db_error) }
+            }
+        }
+    }
+
+    private fun attachVaultObservers(vault: HisnRecoveryVault) {
+        vaultObservers.forEach { it.cancel() }
+        vaultObservers.clear()
+
+        vaultObservers += viewModelScope.launch {
+            vault.purityAndTriggerRepository
+                .observePuritySummary(
+                    todayEpochDayProvider = todayEpochDayProvider,
+                    dayChangeSignal = kotlinx.coroutines.flow.flow {
+                        _dayRefreshSignal.collect { emit(Unit) }
+                    },
+                )
+                .collect { summary ->
+                    _phase2State.update { it.copy(puritySummary = summary) }
+                }
+        }
+        vaultObservers += viewModelScope.launch {
+            vault.purityAndTriggerRepository
+                .observeTriggerInsights()
+                .collect { report ->
+                    _phase2State.update { it.copy(triggerInsights = report) }
+                }
+        }
+        vaultObservers += viewModelScope.launch {
+            vault.dopamineTawbahRepository
+                .observeAlternatives()
+                .collect { items ->
+                    _phase2State.update { it.copy(alternatives = items) }
+                }
+        }
+        vaultObservers += viewModelScope.launch {
+            vault.dopamineTawbahRepository
+                .observeEmergencyRescueTop3()
+                .collect { top3 ->
+                    _phase2State.update { it.copy(rescueTop3 = top3) }
+                }
+        }
+        vaultObservers += viewModelScope.launch {
+            vault.companionRepository
+                .observeStatus()
+                .collect { status ->
+                    val pairingCode = withContext(ioDispatcher) {
+                        runCatching { vault.companionRepository.currentPairingCodeOrNull() }.getOrNull()
+                    }
+                    syncCompanionGateRequirement(status.requireApprovalForUnlock)
+                    _phase2State.update {
+                        it.copy(
+                            pairingStatus = status,
+                            currentPairingCode = pairingCode,
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun syncCompanionGateRequirement(required: Boolean) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    if (required) {
+                        companionGate.setApprovalRequired(true)
+                    } else if (companionGate.isApprovalRequired()) {
+                        // Only turn off the gate when trusted DB state is unpaired/disabled and cooldown isn't locked
+                        companionGate.tryDisableApproval(allowBypassCooldown = isModificationWindowActive())
+                    }
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        vaultOpenJob?.cancel()
+        vaultObservers.forEach { it.cancel() }
+        vaultObservers.clear()
+        recoveryVault?.close()
+        recoveryVault = null
+        super.onCleared()
     }
 
     fun refreshAllStatuses() {
+        _dayRefreshSignal.update { it + 1L }
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val snapshot = withContext(ioDispatcher) {
@@ -248,6 +447,35 @@ class ShieldViewModel(
         return ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
     }
 
+    private fun executeWeakeningOrGateCooldown(
+        action: CooldownProtectedAction,
+        onBeforeRequestCooldown: () -> Unit = {},
+        performWeakening: () -> Unit,
+    ): Int? {
+        if (isModificationWindowActive()) {
+            performWeakening()
+            return null
+        }
+        val current = cooldownManager.inspectStatus()
+        if (current is CooldownLockStatus.ReadyToApply &&
+            current.action == action &&
+            !companionGate.isApprovalRequired()
+        ) {
+            cooldownManager.consumeReadyUnlock()
+            performWeakening()
+            return null
+        }
+        if (current is CooldownLockStatus.ReadyToApply && companionGate.isApprovalRequired()) {
+            return R.string.cooldown_unlock_code_required
+        }
+        onBeforeRequestCooldown()
+        cooldownManager.requestUnlock(
+            action = action,
+            durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+        )
+        return null
+    }
+
     /**
      * Enables VPN immediately (safe direction), or enforces [CooldownLockManager] when stopping VPN.
      */
@@ -266,26 +494,15 @@ class ShieldViewModel(
         // Weakening direction: strictly gated by CooldownLockManager (FR-04).
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
-                    if (isModificationWindowActive()) {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
+                    val msg = executeWeakeningOrGateCooldown(CooldownProtectedAction.DISABLE_VPN) {
                         tamperStateStore.setVpnExpectedActive(false)
                         VpnShieldController.stopShield(appContext)
-                    } else {
-                        val current = cooldownManager.inspectStatus()
-                        if (current is CooldownLockStatus.ReadyToApply &&
-                            current.action == CooldownProtectedAction.DISABLE_VPN
-                        ) {
-                            cooldownManager.consumeReadyUnlock()
-                            tamperStateStore.setVpnExpectedActive(false)
-                            VpnShieldController.stopShield(appContext)
-                        } else {
-                            cooldownManager.requestUnlock(
-                                action = CooldownProtectedAction.DISABLE_VPN,
-                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                            )
-                        }
                     }
-                    collectSnapshot()
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
                 }
                 applySnapshot(snapshot)
             }
@@ -316,27 +533,20 @@ class ShieldViewModel(
     fun onToggleGrayscale() {
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
                     val currentlyActive = grayscaleEngine.state.value.isGrayscaleEnabled
-                    if (!currentlyActive) {
+                    val msg = if (!currentlyActive) {
                         grayscaleEngine.setGrayscaleEnabled(true)
-                    } else if (isModificationWindowActive()) {
-                        grayscaleEngine.setGrayscaleEnabled(false)
+                        null
                     } else {
-                        val current = cooldownManager.inspectStatus()
-                        if (current is CooldownLockStatus.ReadyToApply &&
-                            current.action == CooldownProtectedAction.DISABLE_GRAYSCALE
-                        ) {
-                            cooldownManager.consumeReadyUnlock()
+                        executeWeakeningOrGateCooldown(CooldownProtectedAction.DISABLE_GRAYSCALE) {
                             grayscaleEngine.setGrayscaleEnabled(false)
-                        } else {
-                            cooldownManager.requestUnlock(
-                                action = CooldownProtectedAction.DISABLE_GRAYSCALE,
-                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                            )
                         }
                     }
-                    collectSnapshot()
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
                 }
                 applySnapshot(snapshot)
             }
@@ -352,30 +562,20 @@ class ShieldViewModel(
     fun onToggleLockdown() {
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
                     val currentWindow = lockdownStore.load()
-                    if (!currentWindow.enabled) {
-                        val next = currentWindow.copy(enabled = true)
-                        lockdownStore.save(next)
-                    } else if (isModificationWindowActive()) {
-                        val next = currentWindow.copy(enabled = false)
-                        lockdownStore.save(next)
+                    val msg = if (!currentWindow.enabled) {
+                        lockdownStore.save(currentWindow.copy(enabled = true))
+                        null
                     } else {
-                        val current = cooldownManager.inspectStatus()
-                        if (current is CooldownLockStatus.ReadyToApply &&
-                            current.action == CooldownProtectedAction.DISABLE_LOCKDOWN
-                        ) {
-                            cooldownManager.consumeReadyUnlock()
-                            val next = currentWindow.copy(enabled = false)
-                            lockdownStore.save(next)
-                        } else {
-                            cooldownManager.requestUnlock(
-                                action = CooldownProtectedAction.DISABLE_LOCKDOWN,
-                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
-                            )
+                        executeWeakeningOrGateCooldown(CooldownProtectedAction.DISABLE_LOCKDOWN) {
+                            lockdownStore.save(currentWindow.copy(enabled = false))
                         }
                     }
-                    collectSnapshot()
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
                 }
                 applySnapshot(snapshot)
             }
@@ -390,41 +590,36 @@ class ShieldViewModel(
     fun onToggleLockdownApp(packageName: String) {
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
+                val (msgRes, snapshot) = withContext(ioDispatcher) {
                     if (ScheduledLockdownEngine.isNeverSuspendablePackage(appContext, packageName)) {
-                        return@withContext collectSnapshot()
+                        return@withContext null to collectSnapshot()
                     }
                     val currentWindow = lockdownStore.load()
-                    if (packageName !in currentWindow.targetPackages) {
-                        val next = currentWindow.copy(
-                            targetPackages = currentWindow.targetPackages + packageName,
+                    val msg = if (packageName !in currentWindow.targetPackages) {
+                        lockdownStore.save(
+                            currentWindow.copy(targetPackages = currentWindow.targetPackages + packageName),
                         )
-                        lockdownStore.save(next)
-                    } else if (!currentWindow.enabled || isModificationWindowActive()) {
-                        val next = currentWindow.copy(
-                            targetPackages = currentWindow.targetPackages - packageName,
+                        null
+                    } else if (!currentWindow.enabled) {
+                        lockdownStore.save(
+                            currentWindow.copy(targetPackages = currentWindow.targetPackages - packageName),
                         )
-                        lockdownStore.save(next)
+                        null
                     } else {
-                        val current = cooldownManager.inspectStatus()
-                        if (current is CooldownLockStatus.ReadyToApply &&
-                            current.action == CooldownProtectedAction.EDIT_BLOCKLIST
+                        executeWeakeningOrGateCooldown(
+                            action = CooldownProtectedAction.EDIT_BLOCKLIST,
+                            onBeforeRequestCooldown = { pendingRemovalPackage = packageName },
                         ) {
-                            cooldownManager.consumeReadyUnlock()
                             pendingRemovalPackage = null
-                            val next = currentWindow.copy(
-                                targetPackages = currentWindow.targetPackages - packageName,
-                            )
-                            lockdownStore.save(next)
-                        } else {
-                            pendingRemovalPackage = packageName
-                            cooldownManager.requestUnlock(
-                                action = CooldownProtectedAction.EDIT_BLOCKLIST,
-                                durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                            lockdownStore.save(
+                                currentWindow.copy(targetPackages = currentWindow.targetPackages - packageName),
                             )
                         }
                     }
-                    collectSnapshot()
+                    msg to collectSnapshot()
+                }
+                if (msgRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = msgRes) }
                 }
                 applySnapshot(snapshot)
             }
@@ -432,12 +627,31 @@ class ShieldViewModel(
     }
 
     fun setRequireCompanionApproval(required: Boolean) {
+        onToggleRequireCompanionApproval(required)
+    }
+
+    fun onToggleRequireCompanionApproval(required: Boolean) {
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
-                    companionGate.setApprovalRequired(required)
-                    collectSnapshot()
+                val (errorRes, snapshot) = withContext(ioDispatcher) {
+                    val vault = recoveryVault
+                    if (required) {
+                        vault?.companionRepository?.setRequireApprovalForUnlock(true)
+                        companionGate.setApprovalRequired(true)
+                        null to collectSnapshot()
+                    } else if (!companionGate.isApprovalRequired() || isModificationWindowActive()) {
+                        vault?.companionRepository?.setRequireApprovalForUnlock(false)
+                        companionGate.tryDisableApproval(allowBypassCooldown = true)
+                        null to collectSnapshot()
+                    } else {
+                        companionGate.requestUnlockWithChallenge(
+                            action = CooldownProtectedAction.WEAKEN_SHIELD,
+                            durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                        )
+                        R.string.companion_disable_requires_cooldown to collectSnapshot()
+                    }
                 }
+                _phase2State.update { it.copy(companionErrorRes = errorRes) }
                 applySnapshot(snapshot)
             }
         }
@@ -502,12 +716,15 @@ class ShieldViewModel(
 
     fun onVerifyAndExecuteApprovedCooldown(
         submittedCode: String?,
-        verifier: ApprovalCodeVerifier,
+        verifier: ApprovalCodeVerifier? = null,
     ) {
         viewModelScope.launch {
             actionMutex.withLock {
+                val effectiveVerifier = verifier ?: ApprovalCodeVerifier { challengeId, code ->
+                    recoveryVault?.companionRepository?.verifyApprovalCode(challengeId, code) == true
+                }
                 val (messageRes, snapshot) = withContext(ioDispatcher) {
-                    val result = companionGate.attemptCompleteUnlock(submittedCode, verifier)
+                    val result = companionGate.attemptCompleteUnlock(submittedCode, effectiveVerifier)
                     val msg = when (result) {
                         is CompanionUnlockAttemptResult.Unlocked -> {
                             applyApprovedCooldownAction(result.action)
@@ -531,18 +748,24 @@ class ShieldViewModel(
 
     /**
      * Executes an approved cooldown unlock once waiting time reaches zero (FR-04).
-     * Never wastes a completed cooldown on a no-op: general [CooldownProtectedAction.WEAKEN_SHIELD]
-     * opens a 15-minute monotonic modification window to adjust protection cleanly.
+     * Never bypasses Silent Companion 6-digit verification when companion approval is required.
      */
     fun onExecuteApprovedCooldown() {
         viewModelScope.launch {
             actionMutex.withLock {
-                val snapshot = withContext(ioDispatcher) {
-                    val approvedAction = cooldownManager.consumeReadyUnlock()
-                    if (approvedAction != null) {
-                        applyApprovedCooldownAction(approvedAction)
+                val (messageRes, snapshot) = withContext(ioDispatcher) {
+                    if (companionGate.isApprovalRequired()) {
+                        R.string.cooldown_unlock_code_required to collectSnapshot()
+                    } else {
+                        val approvedAction = cooldownManager.consumeReadyUnlock()
+                        if (approvedAction != null) {
+                            applyApprovedCooldownAction(approvedAction)
+                        }
+                        null to collectSnapshot()
                     }
-                    collectSnapshot()
+                }
+                if (messageRes != null) {
+                    _uiState.update { it.copy(cooldownUnlockMessageRes = messageRes) }
                 }
                 applySnapshot(snapshot)
             }
@@ -652,6 +875,407 @@ class ShieldViewModel(
         _uiState.update { state ->
             val current = state.activeRescueSession ?: return@update state
             if (current.isCompleted) state.copy(activeRescueSession = null) else state
+        }
+    }
+
+    // --- Phase 2 Navigation, Recovery, Tawbah & Silent Companion Actions ---
+
+    fun onSelectTab(tab: HisnTab) {
+        _phase2State.update {
+            it.copy(
+                selectedTab = tab,
+                triggerSavedFeedbackVisible = false,
+                purityFeedbackRes = null,
+                dopamineErrorRes = null,
+            )
+        }
+    }
+
+    fun onRecordCleanDay() {
+        val repo = recoveryVault?.purityAndTriggerRepository ?: return
+        viewModelScope.launch {
+            val isClean = withContext(ioDispatcher) {
+                repo.recordCleanDay(todayEpochDayProvider())
+            }
+            _phase2State.update {
+                it.copy(
+                    purityFeedbackRes = if (isClean) {
+                        R.string.purity_clean_day_saved
+                    } else {
+                        R.string.purity_day_already_slipped
+                    },
+                )
+            }
+        }
+    }
+
+    fun onRecordUrgeOvercome() {
+        val repo = recoveryVault?.purityAndTriggerRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            repo.recordUrgeOvercome(todayEpochDayProvider())
+        }
+    }
+
+    fun onSaveTrigger(
+        emotion: TriggerEmotion,
+        source: TriggerSourceCategory,
+        outcome: TriggerOutcome,
+    ) {
+        val repo = recoveryVault?.purityAndTriggerRepository ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                repo.logTrigger(
+                    TriggerLogEntry(
+                        epochDay = todayEpochDayProvider(),
+                        hourOfDay = currentHourProvider(),
+                        emotion = emotion,
+                        source = source,
+                        outcome = outcome,
+                    ),
+                )
+            }
+            _phase2State.update { it.copy(triggerSavedFeedbackVisible = true) }
+            feedbackResetJob?.cancel()
+            feedbackResetJob = viewModelScope.launch {
+                delay(3_500L)
+                _phase2State.update { it.copy(triggerSavedFeedbackVisible = false) }
+            }
+        }
+    }
+
+    fun onApplyRecommendation(
+        recommendation: ProactiveRecommendation,
+        launchVpnConsent: (Intent) -> Unit,
+    ) {
+        when (recommendation) {
+            ProactiveRecommendation.ENABLE_DARK_HOURS_LOCKDOWN -> {
+                enableLockdownFromRecovery()
+                val shouldOpenAppPicker = _uiState.value.lockdownWindow.targetPackages.isEmpty()
+                _phase2State.update {
+                    it.copy(
+                        selectedTab = HisnTab.SHIELD,
+                        openLockdownAppsDialogSignal = if (shouldOpenAppPicker) {
+                            it.openLockdownAppsDialogSignal + 1
+                        } else {
+                            it.openLockdownAppsDialogSignal
+                        },
+                    )
+                }
+            }
+            ProactiveRecommendation.ENABLE_GRAYSCALE_SHIELD -> {
+                enableGrayscaleFromRecovery()
+                _phase2State.update { it.copy(selectedTab = HisnTab.SHIELD) }
+            }
+            ProactiveRecommendation.STRENGTHEN_NETWORK_SHIELD -> {
+                if (!vpnRunningReader()) {
+                    onToggleVpn(launchVpnConsent)
+                }
+                _phase2State.update { it.copy(selectedTab = HisnTab.SHIELD) }
+            }
+            ProactiveRecommendation.USE_RESCUE_BREATHING_90S -> {
+                onStartRescue(RescueMode.BREATHING_4_7_8)
+            }
+            ProactiveRecommendation.PREPARE_DOPAMINE_ALTERNATIVES -> {
+                _phase2State.update {
+                    it.copy(scrollToDopamineSignal = it.scrollToDopamineSignal + 1)
+                }
+            }
+        }
+    }
+
+    fun onAddCustomAlternative(title: String) {
+        val repo = recoveryVault?.dopamineTawbahRepository ?: return
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching { repo.addCustomAlternative(title) }
+            }
+            _phase2State.update {
+                it.copy(
+                    dopamineErrorRes = if (result.isFailure) R.string.dopamine_invalid_input_error else null,
+                )
+            }
+        }
+    }
+
+    fun onToggleAlternative(id: Long, isActive: Boolean) {
+        val repo = recoveryVault?.dopamineTawbahRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            repo.toggleAlternative(id, isActive)
+        }
+    }
+
+    fun onDeleteCustomAlternative(id: Long) {
+        val repo = recoveryVault?.dopamineTawbahRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            repo.deleteCustomAlternative(id)
+        }
+    }
+
+    fun onMarkAlternativeUsed(id: Long) {
+        val repo = recoveryVault?.dopamineTawbahRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            repo.markAlternativeUsed(id)
+        }
+    }
+
+    fun onStartTawbahFlow() {
+        _phase2State.update {
+            it.copy(
+                activeTawbahSession = TawbahFlowEngine.start(),
+                tawbahErrorRes = null,
+            )
+        }
+    }
+
+    fun onAcknowledgeTawbahIdentity() {
+        _phase2State.update { state ->
+            val current = state.activeTawbahSession ?: return@update state
+            state.copy(activeTawbahSession = TawbahFlowEngine.acknowledgeIdentitySeparation(current))
+        }
+    }
+
+    fun onConfirmTawbahRepentance(prayedTwoRakaat: Boolean) {
+        _phase2State.update { state ->
+            val current = state.activeTawbahSession ?: return@update state
+            state.copy(activeTawbahSession = TawbahFlowEngine.confirmRepentanceReminder(current, prayedTwoRakaat))
+        }
+    }
+
+    fun onSelectTawbahGap(gap: SecurityGapType) {
+        _phase2State.update { state ->
+            val current = state.activeTawbahSession ?: return@update state
+            state.copy(activeTawbahSession = TawbahFlowEngine.selectSecurityGap(current, gap))
+        }
+    }
+
+    fun onGoBackTawbahStep() {
+        _phase2State.update { state ->
+            val current = state.activeTawbahSession ?: return@update state
+            state.copy(activeTawbahSession = TawbahFlowEngine.goBack(current))
+        }
+    }
+
+    fun onCancelTawbahFlow() {
+        _phase2State.update { it.copy(activeTawbahSession = null, tawbahErrorRes = null) }
+    }
+
+    fun onCompleteTawbahFlow(launchVpnConsent: (Intent) -> Unit) {
+        val repo = recoveryVault?.dopamineTawbahRepository ?: return
+        val session = _phase2State.value.activeTawbahSession ?: return
+        val action = session.recommendedClosure
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    repo.completeTawbahSession(
+                        epochDay = todayEpochDayProvider(),
+                        state = session,
+                    )
+                }
+            }
+            if (result.isFailure) {
+                _phase2State.update { it.copy(tawbahErrorRes = R.string.tawbah_save_error) }
+                return@launch
+            }
+            _phase2State.update { it.copy(activeTawbahSession = null, tawbahErrorRes = null) }
+            when (action) {
+                GapClosureAction.ENABLE_DARK_HOURS_LOCKDOWN -> {
+                    enableLockdownFromRecovery()
+                    val shouldOpenAppPicker = _uiState.value.lockdownWindow.targetPackages.isEmpty()
+                    _phase2State.update {
+                        it.copy(
+                            selectedTab = HisnTab.SHIELD,
+                            openLockdownAppsDialogSignal = if (shouldOpenAppPicker) {
+                                it.openLockdownAppsDialogSignal + 1
+                            } else {
+                                it.openLockdownAppsDialogSignal
+                            },
+                        )
+                    }
+                }
+                GapClosureAction.ENABLE_GRAYSCALE_SHIELD -> {
+                    enableGrayscaleFromRecovery()
+                    _phase2State.update { it.copy(selectedTab = HisnTab.SHIELD) }
+                }
+                GapClosureAction.ACTIVATE_NETWORK_SHIELD -> {
+                    if (!vpnRunningReader()) {
+                        onToggleVpn(launchVpnConsent)
+                    }
+                    _phase2State.update { it.copy(selectedTab = HisnTab.SHIELD) }
+                }
+                GapClosureAction.STRENGTHEN_COOLDOWN_LOCK -> {
+                    if (_uiState.value.cooldownStatus is CooldownLockStatus.Idle) {
+                        onStartCooldown24h()
+                    }
+                    _phase2State.update { it.copy(selectedTab = HisnTab.SHIELD) }
+                }
+                GapClosureAction.USE_RESCUE_AND_REST -> {
+                    onStartRescue(RescueMode.BREATHING_4_7_8)
+                }
+                GapClosureAction.ADD_DOPAMINE_ALTERNATIVE, null -> {
+                    _phase2State.update {
+                        it.copy(
+                            selectedTab = HisnTab.RECOVERY,
+                            scrollToDopamineSignal = it.scrollToDopamineSignal + 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onGenerateCompanionPairing() {
+        val repo = recoveryVault?.companionRepository ?: return
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching { repo.generateNewPairing() }
+            }
+            result.onSuccess { code ->
+                _phase2State.update {
+                    it.copy(
+                        currentPairingCode = code,
+                        companionErrorRes = null,
+                    )
+                }
+            }.onFailure { err ->
+                _phase2State.update { it.copy(companionErrorRes = mapCompanionError(err)) }
+            }
+        }
+    }
+
+    fun onPairWithCode(code: String) {
+        val repo = recoveryVault?.companionRepository ?: return
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching { repo.pairWithCode(code) }
+            }
+            result.onSuccess {
+                val refreshedCode = withContext(ioDispatcher) {
+                    runCatching { repo.currentPairingCodeOrNull() }.getOrNull()
+                }
+                _phase2State.update {
+                    it.copy(
+                        currentPairingCode = refreshedCode,
+                        companionErrorRes = null,
+                    )
+                }
+            }.onFailure {
+                _phase2State.update { it.copy(companionErrorRes = R.string.companion_error_invalid_pairing_code) }
+            }
+        }
+    }
+
+    fun onUnpairCompanion() {
+        val repo = recoveryVault?.companionRepository ?: return
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val (allowed, snapshot) = withContext(ioDispatcher) {
+                    if (companionGate.isApprovalRequired() && !isModificationWindowActive()) {
+                        companionGate.requestUnlockWithChallenge(
+                            action = CooldownProtectedAction.WEAKEN_SHIELD,
+                            durationHours = CooldownLockManager.MIN_COOLDOWN_HOURS,
+                        )
+                        false to collectSnapshot()
+                    } else {
+                        repo.unpair()
+                        companionGate.tryDisableApproval(allowBypassCooldown = true)
+                        true to collectSnapshot()
+                    }
+                }
+                applySnapshot(snapshot)
+                if (allowed) {
+                    _phase2State.update {
+                        it.copy(
+                            currentPairingCode = null,
+                            lastGeneratedSignal = null,
+                            lastDecodedSignal = null,
+                            lastIssuedApprovalCode = null,
+                            companionErrorRes = null,
+                        )
+                    }
+                } else {
+                    _phase2State.update {
+                        it.copy(companionErrorRes = R.string.companion_disable_requires_cooldown)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onEmitCompanionSignal(signalType: CompanionSignalType) {
+        val repo = recoveryVault?.companionRepository ?: return
+        viewModelScope.launch {
+            val activeChallenge = _uiState.value.activeChallengeId
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    val challenge = if (signalType == CompanionSignalType.UNLOCK_APPROVAL_REQUEST &&
+                        activeChallenge > 0
+                    ) {
+                        activeChallenge
+                    } else {
+                        0
+                    }
+                    repo.emitSymbolicSignal(signalType, challenge)
+                }
+            }
+            result.onSuccess { signal ->
+                _phase2State.update {
+                    it.copy(
+                        lastGeneratedSignal = signal,
+                        companionErrorRes = null,
+                    )
+                }
+            }.onFailure { err ->
+                _phase2State.update { it.copy(companionErrorRes = mapCompanionError(err)) }
+            }
+        }
+    }
+
+    fun onDecryptCompanionToken(token: String) {
+        val repo = recoveryVault?.companionRepository ?: return
+        if (_phase2State.value.pairingStatus.requireApprovalForUnlock) {
+            _phase2State.update {
+                it.copy(companionErrorRes = R.string.companion_decoder_locked_notice)
+            }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                runCatching {
+                    val decoded = repo.decryptIncomingToken(token)
+                    val approval = if (decoded.challengeId > 0) {
+                        repo.deriveApprovalCodeForCompanion(decoded.challengeId)
+                    } else {
+                        null
+                    }
+                    decoded to approval
+                }
+            }
+            result.onSuccess { (decoded, approval) ->
+                _phase2State.update {
+                    it.copy(
+                        lastDecodedSignal = decoded,
+                        lastIssuedApprovalCode = approval,
+                        companionErrorRes = null,
+                    )
+                }
+            }.onFailure { err ->
+                _phase2State.update { it.copy(companionErrorRes = mapCompanionError(err)) }
+            }
+        }
+    }
+
+    private fun mapCompanionError(err: Throwable): Int {
+        val msg = err.message.orEmpty()
+        return when {
+            msg.contains("not paired", ignoreCase = true) -> R.string.companion_error_not_paired
+            msg.contains("pairing code", ignoreCase = true) -> R.string.companion_error_invalid_pairing_code
+            msg.contains("token", ignoreCase = true) ||
+                msg.contains("Packet", ignoreCase = true) ||
+                msg.contains("sequence", ignoreCase = true) ||
+                msg.contains("fingerprint", ignoreCase = true) ||
+                msg.contains("Reflected", ignoreCase = true) ||
+                err is javax.crypto.AEADBadTagException -> R.string.companion_error_invalid_token
+            else -> R.string.companion_error_generic
         }
     }
 

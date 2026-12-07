@@ -73,8 +73,14 @@ fun HisnHomeScreen(
     onToggleLockdownApp: (String) -> Unit,
     onApplyPolicies: () -> Unit,
     onRefreshStatus: () -> Unit,
+    openLockdownAppsDialogSignal: Int = 0,
 ) {
     var showLockdownAppsDialog by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(openLockdownAppsDialogSignal) {
+        if (openLockdownAppsDialogSignal > 0) {
+            showLockdownAppsDialog = true
+        }
+    }
 
     if (showLockdownAppsDialog) {
         AlertDialog(

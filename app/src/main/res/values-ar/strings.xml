@@ -119,6 +119,8 @@
     <string name="nav_tab_shield">الدرع</string>
     <string name="nav_tab_recovery">التعافي</string>
     <string name="nav_tab_companion">الرفيق</string>
+    <string name="nav_recovery_subtitle">نسبة النقاء المرنة، خريطة المحفزات، وبدائل الدوبامين</string>
+    <string name="nav_companion_subtitle">إشارات رمزية مشفرة بالستر التام دون كشف أي بيانات</string>
 
     <!-- Cooldown Companion Approval -->
     <string name="cooldown_challenge_format">معرّف طلب موافقة الرفيق: %1$d</string>
@@ -128,11 +130,14 @@
     <string name="cooldown_unlock_invalid_code">رمز الموافقة غير صحيح — ابقَ محمياً وتأكد من رفيقك.</string>
     <string name="cooldown_unlock_code_required">أدخل رمز الموافقة المكوّن من 6 أرقام من رفيقك الصامت أولاً.</string>
 
-    <!-- Phase 2: Rolling Purity Score (FR-08) -->
+    <!-- Phase 2: Rolling Purity Score -->
     <string name="recovery_db_loading">جارٍ فتح الخزنة المحلية المشفرة...</string>
-    <string name="card_purity_rolling_title">مؤشر نسبة النقاء المرن (FR-08)</string>
-    <string name="purity_30_90_format">آخر 30 يوماً: %1$d%% (%2$d/%3$d) | آخر 90 يوماً: %4$d%% (%5$d/%6$d)</string>
-    <string name="purity_urges_overcome_format">النوبات المتجاوَزة: %1$d</string>
+    <string name="recovery_db_error">تعذّر فتح الخزنة المحلية المشفرة؛ تحقق من أمان الجهاز وأعد المحاولة.</string>
+    <string name="card_purity_rolling_title">مؤشر نسبة النقاء المرن</string>
+    <string name="purity_30_90_format">نقي %1$d/%2$d يوماً (30 يوماً) • %3$d/%4$d يوماً (90 يوماً)</string>
+    <string name="purity_urges_overcome_format">النوبات المتجاوَزة (90 يوماً): %1$d</string>
+    <string name="purity_clean_day_saved">تم توثيق يومك النقي في السجل المحلي المشفّر.</string>
+    <string name="purity_day_already_slipped">سُجّلت زلة في هذا اليوم مسبقاً، وتبقى أيامك النقية السابقة محفوظة دون تصفير.</string>
     <string name="purity_tier_steady">ثبات مبارك — واصل حفظ قلبك وبصرك عن المحتوى المحرم.</string>
     <string name="purity_tier_recovering">تعافٍ قوي — الزلة العابرة لا تمحو أيامك النقية السابقة أبداً.</string>
     <string name="purity_tier_building">تقدّم متنامٍ — كل نوبة تقاومها تقوّي إرادتك وعزيمتك.</string>
@@ -141,14 +146,15 @@
     <string name="purity_log_urge_button">تجاوزت نوبة (+1)</string>
     <string name="purity_open_tawbah_button">حصلت زلة؟ ابدأ مسار التوبة العملي</string>
 
-    <!-- Phase 2: Local Trigger Map (FR-09) -->
-    <string name="card_trigger_map_title">خريطة المحفزات المحلية (أقل من 5 ثوانٍ)</string>
+    <!-- Phase 2: Local Trigger Map -->
+    <string name="card_trigger_map_title">خريطة المحفزات المحلية</string>
     <string name="trigger_map_subtitle">سجل محلي مشفر 100% لرصد أوقات الضعف ومعالجتها قبل الزلة.</string>
     <string name="trigger_emotion_label">الشعور الحالي</string>
     <string name="trigger_source_label">مصدر المحفز</string>
     <string name="trigger_outcome_label">النتيجة</string>
+    <string name="trigger_logged_count_label">السجلات</string>
     <string name="trigger_save_button">حفظ المحفز محلياً</string>
-    <string name="trigger_saved_feedback">تم حفظ المحفز داخل قاعدة البيانات المشفرة بـ SQLCipher.</string>
+    <string name="trigger_saved_feedback">تم حفظ المحفز في سجلك المحلي المشفّر.</string>
     <string name="trigger_insights_summary_format">المسجّل: %1$d | نسبة المقاومة: %2$d%%</string>
     <string name="trigger_recommendations_title">توصيات استباقية محلية</string>
     <string name="trigger_apply_action_button">تطبيق</string>
@@ -178,13 +184,14 @@
     <string name="rec_rescue_breathing">استخدام تنفس 4-7-8 عند موجات التوتر</string>
     <string name="rec_network_shield">إبقاء الدرع الشبكي المحلي (DNS/SNI) مفعّلاً</string>
 
-    <!-- Phase 2: Personal Dopamine Alternatives (FR-10) -->
-    <string name="card_dopamine_title">قائمة بدائل الدوبامين الشخصية (FR-10)</string>
+    <!-- Phase 2: Personal Dopamine Alternatives -->
+    <string name="card_dopamine_title">قائمة بدائل الدوبامين الشخصية</string>
     <string name="dopamine_subtitle">تُجهّز في لحظات الصفاء لتظهر لك فوراً عند الضغط على زر الإنقاذ.</string>
     <string name="dopamine_custom_hint">أضف بديلاً صحياً (مثلاً: قراءة صفحتين من المصحف)</string>
     <string name="dopamine_add_button">إضافة</string>
     <string name="dopamine_delete_button">حذف</string>
     <string name="dopamine_used_count_format">استُخدم %1$d مرة</string>
+    <string name="dopamine_invalid_input_error">أدخل عنواناً واضحاً لا يتجاوز 120 حرفاً.</string>
     <string name="rescue_alternatives_title">بدائل الدوبامين الجاهزة لك الآن</string>
     <string name="rescue_alternative_used_button">أنجزته</string>
 
@@ -207,7 +214,9 @@
     <string name="tawbah_step_3_title">3. ما الثغرة التي دخلت منها لنغلقها الآن؟</string>
     <string name="tawbah_step_4_title">4. التزام عملي بإغلاق الثغرة</string>
     <string name="tawbah_complete_button">إغلاق الثغرة وحفظ المسار (مع بقاء تقدمك)</string>
+    <string name="tawbah_back_button">السابق</string>
     <string name="tawbah_cancel_button">العودة إلى التعافي</string>
+    <string name="tawbah_save_error">تعذّر حفظ جلسة التوبة في الخزنة المحلية.</string>
 
     <string name="gap_late_night">الخلوة والسهر الليلي بالهاتف</string>
     <string name="gap_visual_feed">مقاطع الفيديو والشبكات البصرية</string>
@@ -223,15 +232,15 @@
     <string name="closure_rescue_rest">بدء إنقاذ 90 ثانية والراحة بعيداً عن الهاتف</string>
     <string name="closure_dopamine">إضافة بدائل دوبامين جديدة الآن</string>
 
-    <!-- Phase 2: Zero-Knowledge Silent Companion (FR-12, ADR-006) -->
-    <string name="card_companion_pairing_title">الرفيق الصامت — ستر تام (Zero-Knowledge E2EE)</string>
+    <!-- Phase 2: Zero-Knowledge Silent Companion -->
+    <string name="card_companion_pairing_title">الرفيق الصامت — ستر تام</string>
     <string name="companion_privacy_note">لا يُرسل أي نطاق موقع أو اسم تطبيق أو نص أو صورة. تنتقل فقط إشارات رمزية مشفرة بحجم ثابت 69 بايت.</string>
     <string name="companion_paired_status_format">مقترن (البصمة التشفيرية: %1$s)</string>
     <string name="companion_unpaired_status">غير مقترن بعد</string>
     <string name="companion_generate_pair_button">توليد رمز اقتران جديد</string>
     <string name="companion_pair_code_display_format">شاركه بأمان مع رفيقك: %1$s</string>
     <string name="companion_copy_code_button">نسخ الرمز</string>
-    <string name="companion_paste_pair_hint">ألصق رمز الاقتران من رفيقك (HISN-PAIR-V1:...)</string>
+    <string name="companion_paste_pair_hint">ألصق رمز الاقتران من رفيقك</string>
     <string name="companion_pair_button">اقتران بالرمز</string>
     <string name="companion_unpair_button">إلغاء الاقتران</string>
     <string name="companion_require_approval_label">اشتراط رمز موافقة الرفيق (6 أرقام) لفك مؤقت التبريد</string>
@@ -247,9 +256,15 @@
     <string name="companion_copy_token_button">نسخ الرمز المشفر</string>
 
     <string name="card_companion_decoder_title">وضع الرفيق — فك الإشارة وإصدار رمز الموافقة</string>
-    <string name="companion_incoming_token_hint">ألصق الإشارة المشفرة الواردة (HISN-ZK1:...)</string>
+    <string name="companion_incoming_token_hint">ألصق الإشارة الرمزية الواردة</string>
     <string name="companion_decrypt_button">فك الإشارة الرمزية</string>
     <string name="companion_decoded_result_format">الإشارة: %1$s | تسلسل #%2$d</string>
     <string name="companion_issued_code_format">رمز الموافقة للتحدي #%1$d: %2$s</string>
     <string name="companion_error_format">تعذّر التنفيذ: %1$s</string>
+    <string name="companion_disable_requires_cooldown">تعطيل شرط موافقة الرفيق أو إلغاء الاقتران يخضع لمؤقت التبريد أو نافذة التعديل المعتمدة.</string>
+    <string name="companion_decoder_locked_notice">لضمان المساءلة ومنع التحايل الذاتي، يتاح فك الإشارة وإصدار رمز الموافقة على جهاز الرفيق الصامت فقط.</string>
+    <string name="companion_error_not_paired">يرجى إتمام الاقتران مع رفيقك أولاً.</string>
+    <string name="companion_error_invalid_pairing_code">رمز الاقتران غير صالح؛ تأكد من نسخه كاملاً.</string>
+    <string name="companion_error_invalid_token">الإشارة المشفرة غير صالحة أو مكررة أو صادرة من هذا الجهاز نفسه.</string>
+    <string name="companion_error_generic">تعذّر إتمام العملية؛ تأكد من صحة البيانات وحاول مجدداً.</string>
 </resources>

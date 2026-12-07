@@ -1,6 +1,9 @@
 package org.hisn.core.data.repository
 
 import android.os.Build
+import androidx.room.withTransaction
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.hisn.core.data.db.HisnDatabase
@@ -33,6 +36,7 @@ class PurityAndTriggerRepositoryTest {
         repository = PurityAndTriggerRepository(
             dailyPurityDao = db.dailyPurityDao(),
             triggerEventDao = db.triggerEventDao(),
+            runInTransaction = { block -> db.withTransaction { block() } },
         )
     }
 
@@ -77,5 +81,16 @@ class PurityAndTriggerRepositoryTest {
         val summary = repository.observePuritySummary { today }.first()
         assertEquals(1, summary.totalUrgesOvercome)
         assertEquals(100, summary.window30Percent)
+    }
+
+    @Test
+    fun `concurrent recordUrgeOvercome calls do not lose updates`() = runTest {
+        val today = 20050L
+        (1..10).map {
+            async { repository.recordUrgeOvercome(today) }
+        }.awaitAll()
+
+        val summary = repository.observePuritySummary { today }.first()
+        assertEquals(10, summary.totalUrgesOvercome)
     }
 }

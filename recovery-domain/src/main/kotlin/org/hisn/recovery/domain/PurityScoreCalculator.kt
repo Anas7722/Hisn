@@ -76,7 +76,7 @@ object PurityScoreCalculator {
         val tracked90 = records90.size
         val percent90 = if (tracked90 == 0) 100 else calculatePercentage(clean90, tracked90)
 
-        val totalUrgesOvercome = byDay.values.sumOf { it.urgesOvercome }
+        val totalUrgesOvercome = records90.sumOf { it.urgesOvercome }
 
         val tier = when {
             tracked30 == 0 -> PurityCompassionTier.FRESH_START
