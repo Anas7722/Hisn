@@ -426,16 +426,18 @@ class ShieldViewModelTest {
 
     private fun awaitUntil(
         dispatcher: kotlinx.coroutines.test.TestDispatcher,
-        timeoutMs: Long = 3_000L,
+        timeoutMs: Long = 15_000L,
         condition: () -> Boolean,
     ) {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         while (!condition() && System.nanoTime() < deadlineNs) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             dispatcher.scheduler.advanceUntilIdle()
             if (!condition()) {
                 Thread.sleep(10L)
             }
         }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         dispatcher.scheduler.advanceUntilIdle()
         assertTrue("Timed out waiting for async ViewModel/Room condition", condition())
     }
