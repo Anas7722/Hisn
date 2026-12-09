@@ -37,4 +37,35 @@ class FrameChangeDetectorTest {
         staticFrame.recycle()
         changedFrame.recycle()
     }
+
+    @Test
+    fun `changes strictly inside ignoredRegions do not cause self-occlusion flicker`() {
+        val detector = FrameChangeDetector(meanLumaDeltaThreshold = 4.0f)
+        val base = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.LTGRAY)
+        }
+        assertTrue(detector.hasSignificantChange(base))
+
+        val masked = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.LTGRAY)
+            for (y in 8 until 32) {
+                for (x in 8 until 32) {
+                    setPixel(x, y, Color.BLACK)
+                }
+            }
+        }
+        val ignored = listOf(NormalizedRect(0.10f, 0.10f, 0.55f, 0.55f))
+        assertFalse(detector.hasSignificantChange(masked, ignoredRegions = ignored))
+
+        // Changing outside ignored region DOES trigger update
+        for (y in 40 until 64) {
+            for (x in 40 until 64) {
+                masked.setPixel(x, y, Color.DKGRAY)
+            }
+        }
+        assertTrue(detector.hasSignificantChange(masked, ignoredRegions = ignored))
+
+        base.recycle()
+        masked.recycle()
+    }
 }
