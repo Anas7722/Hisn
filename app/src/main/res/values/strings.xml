@@ -91,6 +91,9 @@
     <string name="gender_vision_style_label">Blur style:</string>
     <string name="gender_vision_style_targeted">Targeted Box</string>
     <string name="gender_vision_style_fullscreen">Full Screen</string>
+    <string name="gender_vision_blur_amount_format">Blur intensity: %1$d px</string>
+    <string name="gender_vision_strictness_format">Strictness: %1$d%%</string>
+    <string name="gender_vision_grayscale_blur_label">Grayscale blur tint (calmer masking)</string>
     <string name="gender_vision_metric_latency_label">Latency</string>
     <string name="gender_vision_metric_latency_format">%1$d ms</string>
     <string name="gender_vision_metric_offline_label">Offline AI</string>

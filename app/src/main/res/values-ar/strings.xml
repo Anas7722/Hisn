@@ -91,6 +91,9 @@
     <string name="gender_vision_style_label">أسلوب الطمس:</string>
     <string name="gender_vision_style_targeted">طمس موضعي</string>
     <string name="gender_vision_style_fullscreen">طمس شامل</string>
+    <string name="gender_vision_blur_amount_format">شدة الطمس: %1$d px</string>
+    <string name="gender_vision_strictness_format">مستوى الصرامة: %1$d%%</string>
+    <string name="gender_vision_grayscale_blur_label">طمس رمادي هادئ (تقليل التدرّجات اللونية)</string>
     <string name="gender_vision_metric_latency_label">زمن الاستدلال</string>
     <string name="gender_vision_metric_latency_format">%1$d ms</string>
     <string name="gender_vision_metric_offline_label">العمل محلياً</string>

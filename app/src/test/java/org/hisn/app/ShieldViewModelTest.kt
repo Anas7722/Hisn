@@ -572,12 +572,18 @@ class ShieldViewModelTest {
                 vm.uiState.value.genderVisionState.activationMode,
             )
 
-            // 4. Widening to BOTH & switching blur style are immediate
+            // 4. Widening to BOTH, switching blur style, and tuning HaramBlur controls are immediate
             vm.onSelectGenderTarget(GenderTarget.BOTH)
             vm.onSelectVisionBlurStyle(VisionBlurStyle.FULL_SCREEN)
+            vm.onSetVisionBlurAmountPx(35)
+            vm.onSetVisionStrictnessPercent(80)
+            vm.onSetVisionGrayscaleBlur(false)
             advanceUntilIdle()
             assertEquals(GenderTarget.BOTH, vm.uiState.value.genderVisionState.target)
             assertEquals(VisionBlurStyle.FULL_SCREEN, vm.uiState.value.genderVisionState.blurStyle)
+            assertEquals(35, vm.uiState.value.genderVisionState.blurAmountPx)
+            assertEquals(80, vm.uiState.value.genderVisionState.strictnessPercent)
+            assertFalse(vm.uiState.value.genderVisionState.grayscaleBlur)
 
             // 5. Narrowing from BOTH to FEMALE while active MUST trigger 24h cooldown
             vm.onSelectGenderTarget(GenderTarget.FEMALE)

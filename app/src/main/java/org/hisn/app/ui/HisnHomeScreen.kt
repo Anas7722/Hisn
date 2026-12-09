@@ -25,13 +25,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -74,6 +80,9 @@ fun HisnHomeScreen(
     onStopGenderVision: () -> Unit = {},
     onSelectGenderTarget: (GenderTarget) -> Unit = {},
     onSelectVisionBlurStyle: (VisionBlurStyle) -> Unit = {},
+    onSetVisionBlurAmountPx: (Int) -> Unit = {},
+    onSetVisionStrictnessPercent: (Int) -> Unit = {},
+    onSetVisionGrayscaleBlur: (Boolean) -> Unit = {},
     onToggleGenderExcludedApp: (String) -> Unit = {},
     onStartCooldown24h: () -> Unit,
     onCancelCooldown: () -> Unit,
@@ -331,6 +340,9 @@ fun HisnHomeScreen(
             onStop = onStopGenderVision,
             onSelectTarget = onSelectGenderTarget,
             onSelectBlurStyle = onSelectVisionBlurStyle,
+            onSetBlurAmountPx = onSetVisionBlurAmountPx,
+            onSetStrictnessPercent = onSetVisionStrictnessPercent,
+            onSetGrayscaleBlur = onSetVisionGrayscaleBlur,
             onToggleExcludedApp = onToggleGenderExcludedApp,
         )
 
@@ -585,9 +597,18 @@ private fun GenderVisionShieldSection(
     onStop: () -> Unit,
     onSelectTarget: (GenderTarget) -> Unit,
     onSelectBlurStyle: (VisionBlurStyle) -> Unit,
+    onSetBlurAmountPx: (Int) -> Unit,
+    onSetStrictnessPercent: (Int) -> Unit,
+    onSetGrayscaleBlur: (Boolean) -> Unit,
     onToggleExcludedApp: (String) -> Unit,
 ) {
     var showExcludedAppsDialog by remember { mutableStateOf(false) }
+    var sliderBlurAmount by remember(genderState.blurAmountPx) {
+        mutableFloatStateOf(genderState.blurAmountPx.toFloat())
+    }
+    var sliderStrictness by remember(genderState.strictnessPercent) {
+        mutableFloatStateOf(genderState.strictnessPercent.toFloat())
+    }
     val excludedSet = (genderState.appScope as? VisionAppScope.ExcludePackages)?.excluded.orEmpty()
 
     if (showExcludedAppsDialog) {
@@ -800,6 +821,71 @@ private fun GenderVisionShieldSection(
                 ) {
                     Text(text = stringResource(labelRes))
                 }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(
+                    R.string.gender_vision_blur_amount_format,
+                    sliderBlurAmount.roundToInt(),
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = HisnBrandColors.PureWhite,
+            )
+            Slider(
+                value = sliderBlurAmount,
+                onValueChange = { sliderBlurAmount = it },
+                onValueChangeFinished = { onSetBlurAmountPx(sliderBlurAmount.roundToInt()) },
+                valueRange = 10f..40f,
+                steps = 5,
+                colors = SliderDefaults.colors(
+                    thumbColor = HisnBrandColors.Turquoise,
+                    activeTrackColor = HisnBrandColors.Turquoise,
+                    inactiveTrackColor = HisnBrandColors.CardBorder,
+                ),
+            )
+            Text(
+                text = stringResource(
+                    R.string.gender_vision_strictness_format,
+                    sliderStrictness.roundToInt(),
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = HisnBrandColors.PureWhite,
+            )
+            Slider(
+                value = sliderStrictness,
+                onValueChange = { sliderStrictness = it },
+                onValueChangeFinished = { onSetStrictnessPercent(sliderStrictness.roundToInt()) },
+                valueRange = 0f..100f,
+                steps = 9,
+                colors = SliderDefaults.colors(
+                    thumbColor = HisnBrandColors.PremiumGold,
+                    activeTrackColor = HisnBrandColors.PremiumGold,
+                    inactiveTrackColor = HisnBrandColors.CardBorder,
+                ),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.gender_vision_grayscale_blur_label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HisnBrandColors.PureWhite,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Switch(
+                    checked = genderState.grayscaleBlur,
+                    onCheckedChange = onSetGrayscaleBlur,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = HisnBrandColors.OnTurquoise,
+                        checkedTrackColor = HisnBrandColors.Turquoise,
+                        uncheckedThumbColor = HisnBrandColors.MutedText,
+                        uncheckedTrackColor = HisnBrandColors.DeepNavyElevated,
+                    ),
+                )
             }
         }
 
