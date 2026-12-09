@@ -5,7 +5,8 @@ import kotlin.math.abs
 
 /**
  * Zero-allocation frame change detector using a 16x16 luma grid sampled directly from the
- * in-memory [Bitmap]. Allows `0 FPS` AI inference when screen content is static (ADR-004).
+ * in-memory [Bitmap]. Allows `0 FPS` AI inference when screen content is static (ADR-004),
+ * and skips self-occluded pixels inside active blur masks so overlays do not flicker.
  */
 class FrameChangeDetector(
     private val meanLumaDeltaThreshold: Float = DEFAULT_DELTA_THRESHOLD,
@@ -14,7 +15,10 @@ class FrameChangeDetector(
     private val currentSignature = IntArray(GRID_SIZE * GRID_SIZE)
 
     @Synchronized
-    fun hasSignificantChange(bitmap: Bitmap): Boolean {
+    fun hasSignificantChange(
+        bitmap: Bitmap,
+        ignoredRegions: List<NormalizedRect> = emptyList(),
+    ): Boolean {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return false
@@ -39,10 +43,32 @@ class FrameChangeDetector(
         }
 
         var totalDiff = 0L
-        for (i in currentSignature.indices) {
-            totalDiff += abs(currentSignature[i] - prev[i])
+        var comparedCount = 0
+        for (gy in 0 until GRID_SIZE) {
+            val ny = (gy + 0.5f) / GRID_SIZE
+            for (gx in 0 until GRID_SIZE) {
+                val nx = (gx + 0.5f) / GRID_SIZE
+                val i = gy * GRID_SIZE + gx
+                val isMasked = ignoredRegions.any { rect ->
+                    nx in rect.left..rect.right && ny in rect.top..rect.bottom
+                }
+                if (!isMasked) {
+                    totalDiff += abs(currentSignature[i] - prev[i])
+                    comparedCount++
+                }
+            }
         }
-        val meanDiff = totalDiff.toFloat() / currentSignature.size.toFloat()
+
+        // Fall back to full comparison if 100% of grid points are masked (e.g., FULL_SCREEN blur).
+        if (comparedCount == 0) {
+            totalDiff = 0L
+            for (i in currentSignature.indices) {
+                totalDiff += abs(currentSignature[i] - prev[i])
+            }
+            comparedCount = currentSignature.size
+        }
+
+        val meanDiff = totalDiff.toFloat() / comparedCount.toFloat()
         if (meanDiff >= meanLumaDeltaThreshold) {
             System.arraycopy(currentSignature, 0, prev, 0, currentSignature.size)
             return true

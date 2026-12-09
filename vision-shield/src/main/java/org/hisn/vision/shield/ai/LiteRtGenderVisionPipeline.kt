@@ -3,6 +3,9 @@ package org.hisn.vision.shield.ai
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import org.hisn.vision.shield.GenderTarget
 import org.tensorflow.lite.Interpreter
 import java.io.FileInputStream
@@ -29,10 +32,14 @@ class LiteRtGenderVisionPipeline private constructor(
     private val faceInputBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(4 * FACE_INPUT_SIZE * FACE_INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
     private val facePixels = IntArray(FACE_INPUT_SIZE * FACE_INPUT_SIZE)
+    private val faceLetterboxBitmap = Bitmap.createBitmap(FACE_INPUT_SIZE, FACE_INPUT_SIZE, Bitmap.Config.ARGB_8888)
+    private val faceLetterboxCanvas = Canvas(faceLetterboxBitmap)
 
     private val genderInputBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(4 * GENDER_INPUT_SIZE * GENDER_INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
     private val genderPixels = IntArray(GENDER_INPUT_SIZE * GENDER_INPUT_SIZE)
+    private val genderLetterboxBitmap = Bitmap.createBitmap(GENDER_INPUT_SIZE, GENDER_INPUT_SIZE, Bitmap.Config.ARGB_8888)
+    private val genderLetterboxCanvas = Canvas(genderLetterboxBitmap)
 
     private val personInputBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(PERSON_INPUT_SIZE * PERSON_INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
@@ -110,29 +117,48 @@ class LiteRtGenderVisionPipeline private constructor(
     }
 
     private fun detectFaces(frame: Bitmap): List<DetectedFace> {
-        val resized = if (frame.width == FACE_INPUT_SIZE && frame.height == FACE_INPUT_SIZE) {
-            frame
-        } else {
-            Bitmap.createScaledBitmap(frame, FACE_INPUT_SIZE, FACE_INPUT_SIZE, true)
+        val fw = frame.width.coerceAtLeast(1)
+        val fh = frame.height.coerceAtLeast(1)
+        val scale = minOf(FACE_INPUT_SIZE.toFloat() / fw, FACE_INPUT_SIZE.toFloat() / fh)
+        val scaledW = (fw * scale).toInt().coerceIn(1, FACE_INPUT_SIZE)
+        val scaledH = (fh * scale).toInt().coerceIn(1, FACE_INPUT_SIZE)
+        val padX = (FACE_INPUT_SIZE - scaledW) / 2
+        val padY = (FACE_INPUT_SIZE - scaledH) / 2
+
+        faceLetterboxCanvas.drawColor(Color.BLACK)
+        faceLetterboxCanvas.drawBitmap(
+            frame,
+            Rect(0, 0, fw, fh),
+            Rect(padX, padY, padX + scaledW, padY + scaledH),
+            null,
+        )
+
+        faceLetterboxBitmap.getPixels(facePixels, 0, FACE_INPUT_SIZE, 0, 0, FACE_INPUT_SIZE, FACE_INPUT_SIZE)
+        faceInputBuffer.rewind()
+        for (pixel in facePixels) {
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            faceInputBuffer.putFloat((r - 127.5f) / 127.5f)
+            faceInputBuffer.putFloat((g - 127.5f) / 127.5f)
+            faceInputBuffer.putFloat((b - 127.5f) / 127.5f)
         }
-        try {
-            resized.getPixels(facePixels, 0, FACE_INPUT_SIZE, 0, 0, FACE_INPUT_SIZE, FACE_INPUT_SIZE)
-            faceInputBuffer.rewind()
-            for (pixel in facePixels) {
-                val r = ((pixel shr 16) and 0xFF)
-                val g = ((pixel shr 8) and 0xFF)
-                val b = (pixel and 0xFF)
-                faceInputBuffer.putFloat((r - 127.5f) / 127.5f)
-                faceInputBuffer.putFloat((g - 127.5f) / 127.5f)
-                faceInputBuffer.putFloat((b - 127.5f) / 127.5f)
-            }
-            faceInputBuffer.rewind()
-            faceInterpreter.runForMultipleInputsOutputs(arrayOf<Any>(faceInputBuffer), faceOutputs)
-            return BlazeFaceDecoder.decode(faceRegressors[0], faceScores[0])
-        } finally {
-            if (resized !== frame) {
-                resized.recycle()
-            }
+        faceInputBuffer.rewind()
+        faceInterpreter.runForMultipleInputsOutputs(arrayOf<Any>(faceInputBuffer), faceOutputs)
+
+        val rawFaces = BlazeFaceDecoder.decode(
+            regressors = faceRegressors[0],
+            scores = faceScores[0],
+            scoreThreshold = 0.48f,
+        )
+        return rawFaces.mapNotNull { face ->
+            val unboxed = NormalizedRect(
+                left = (face.box.left * FACE_INPUT_SIZE - padX) / scaledW.toFloat(),
+                top = (face.box.top * FACE_INPUT_SIZE - padY) / scaledH.toFloat(),
+                right = (face.box.right * FACE_INPUT_SIZE - padX) / scaledW.toFloat(),
+                bottom = (face.box.bottom * FACE_INPUT_SIZE - padY) / scaledH.toFloat(),
+            ).clamped()
+            if (unboxed.area > 0.0004f) face.copy(box = unboxed) else null
         }
     }
 
@@ -141,8 +167,8 @@ class LiteRtGenderVisionPipeline private constructor(
         box: NormalizedRect,
         minConfidence: Float,
     ): GenderPrediction {
-        val padW = box.width * 0.15f
-        val padH = box.height * 0.15f
+        val padW = box.width * 0.10f
+        val padH = box.height * 0.10f
         val left = ((box.left - padW) * frame.width).toInt().coerceIn(0, (frame.width - 1).coerceAtLeast(0))
         val top = ((box.top - padH) * frame.height).toInt().coerceIn(0, (frame.height - 1).coerceAtLeast(0))
         val right = ((box.right + padW) * frame.width).toInt().coerceIn(left + 1, frame.width)
@@ -150,45 +176,44 @@ class LiteRtGenderVisionPipeline private constructor(
         val cropW = (right - left).coerceAtLeast(1)
         val cropH = (bottom - top).coerceAtLeast(1)
 
-        var crop: Bitmap? = null
-        var resizedCrop: Bitmap? = null
-        try {
-            crop = Bitmap.createBitmap(frame, left, top, cropW, cropH)
-            resizedCrop = if (crop.width == GENDER_INPUT_SIZE && crop.height == GENDER_INPUT_SIZE) {
-                crop
-            } else {
-                Bitmap.createScaledBitmap(crop, GENDER_INPUT_SIZE, GENDER_INPUT_SIZE, true)
-            }
-            resizedCrop.getPixels(
-                genderPixels,
-                0,
-                GENDER_INPUT_SIZE,
-                0,
-                0,
-                GENDER_INPUT_SIZE,
-                GENDER_INPUT_SIZE,
-            )
-            genderInputBuffer.rewind()
-            for (pixel in genderPixels) {
-                genderInputBuffer.putFloat(((pixel shr 16) and 0xFF) / 255.0f)
-                genderInputBuffer.putFloat(((pixel shr 8) and 0xFF) / 255.0f)
-                genderInputBuffer.putFloat((pixel and 0xFF) / 255.0f)
-            }
-            genderInputBuffer.rewind()
-            genderOutput[0][0] = 0f
-            genderOutput[0][1] = 0f
-            genderInterpreter.run(genderInputBuffer, genderOutput)
-            return PersonFaceAssociator.classifyGender(
-                maleProb = genderOutput[0][0],
-                femaleProb = genderOutput[0][1],
-                minConfidence = minConfidence,
-            )
-        } finally {
-            if (resizedCrop != null && resizedCrop !== crop) {
-                resizedCrop.recycle()
-            }
-            crop?.recycle()
+        // Preserve 1:1 face aspect ratio inside 128x128 gender input
+        val scale = minOf(GENDER_INPUT_SIZE.toFloat() / cropW, GENDER_INPUT_SIZE.toFloat() / cropH)
+        val dstW = (cropW * scale).toInt().coerceIn(1, GENDER_INPUT_SIZE)
+        val dstH = (cropH * scale).toInt().coerceIn(1, GENDER_INPUT_SIZE)
+        val dx = (GENDER_INPUT_SIZE - dstW) / 2
+        val dy = (GENDER_INPUT_SIZE - dstH) / 2
+
+        genderLetterboxCanvas.drawColor(Color.BLACK)
+        genderLetterboxCanvas.drawBitmap(
+            frame,
+            Rect(left, top, right, bottom),
+            Rect(dx, dy, dx + dstW, dy + dstH),
+            null,
+        )
+        genderLetterboxBitmap.getPixels(
+            genderPixels,
+            0,
+            GENDER_INPUT_SIZE,
+            0,
+            0,
+            GENDER_INPUT_SIZE,
+            GENDER_INPUT_SIZE,
+        )
+        genderInputBuffer.rewind()
+        for (pixel in genderPixels) {
+            genderInputBuffer.putFloat(((pixel shr 16) and 0xFF) / 255.0f)
+            genderInputBuffer.putFloat(((pixel shr 8) and 0xFF) / 255.0f)
+            genderInputBuffer.putFloat((pixel and 0xFF) / 255.0f)
         }
+        genderInputBuffer.rewind()
+        genderOutput[0][0] = 0f
+        genderOutput[0][1] = 0f
+        genderInterpreter.run(genderInputBuffer, genderOutput)
+        return PersonFaceAssociator.classifyGender(
+            maleProb = genderOutput[0][0],
+            femaleProb = genderOutput[0][1],
+            minConfidence = minConfidence,
+        )
     }
 
     private fun detectPersons(frame: Bitmap): List<DetectedPerson> {
@@ -238,6 +263,8 @@ class LiteRtGenderVisionPipeline private constructor(
         runCatching { faceInterpreter.close() }
         runCatching { personInterpreter.close() }
         runCatching { genderInterpreter.close() }
+        runCatching { faceLetterboxBitmap.recycle() }
+        runCatching { genderLetterboxBitmap.recycle() }
     }
 
     companion object {

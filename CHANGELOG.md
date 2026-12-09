@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### المرحلة 3 — الدرع البصري الذكي حسب الجنس لكل التطبيقات (Universal Gender Vision Shield)
+- إضافة مكدس الذكاء الاصطناعي المحلي بـ `LiteRT 1.4.2` مع 3 نماذج مُكمَّمة مفتوحة المصدر (`blaze_face_short_range.tflite`, `ssd_mobilenet_v1_person_quant.tflite`, `gender_classifier_q.tflite` بإجمالي `5.5 MB < 25MB`) وخط الأنابيب `LiteRtGenderVisionPipeline` (`Memory-Only`, `Zero-Disk-Write`, `System.nanoTime()`) وفك الترميز `BlazeFaceDecoder` وربط الوجوه بالأشخاص `PersonFaceAssociator` وكاشف ثبات الشاشة `FrameChangeDetector` (#31).
+- بناء خدمة الالتقاط الشامل `HisnGenderVisionService` المتوافقة مع Android 8.0–15 (`API 26–35`) بنوع `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` ومعالجة قيود `API 34–35` (`MediaProjection.Callback` قبل `createVirtualDisplay` ومنع إعادة استخدام رمز الموافقة) والإيقاف الفوري عند إطفاء الشاشة (`ACTION_SCREEN_OFF`) وشاشات `FLAG_SECURE` والتطبيقات المستثناة (`ForegroundAppTracker`)، مع معدل تكيفي (`2–5 FPS` و`0 FPS` عند الثبات) وطبقة الطمس `WindowGenderOverlayRenderer` (`TYPE_APPLICATION_OVERLAY` + `RenderEffect` لـ API 31+) وواجهة `GenderVisionController`/`GenderVisionEngine` المعزولة عن `:app` (#33).
+- إضافة `CooldownProtectedAction.DISABLE_GENDER_VISION` في `:core-engine` وربط الدرع البصري الذكي حسب الجنس بـ `ShieldViewModel` و`MainActivity` وبطاقة `HisnHomeScreen` العربية RTL والإنجليزية (النساء / الرجال / كليهما، طمس موضعي / شامل، استثناءات التطبيقات، ومؤشرات الزمن وعدم الحفظ على القرص) مع اختبارات الحدود المعمارية (#34).
+- التحقق العملي الحي على محاكي أندرويد (`Pixel_8_API_29`، وضع الطيران بدون إنترنت): إصلاح `Letterboxing` الحافظ لنسبة الأبعاد `1:1` ونسخ `rowStride` ومنع التعتيم المتكرر (`ignoredRegions`)، واجتياز `GenderVisionOnDeviceVerificationTest` بمتوسط زمن استدلال **`22 ms`** (`< 120ms`) و`0` كتابات على القرص، وإثبات الطمس الحي على صورة محلية في معرض الصور (PR 4).
+
 ### توحيد الهوية البصرية الفاخرة واللغة العربية RTL ودمج مراجعات المرحلة 1 (UI Brand Theme & PR Integration)
 - دمج كافة طلبات الدمج المفتوحة الخاصة بتحصينات ومراجعات المرحلة 1 والدرع البصري ومؤقت التبريد وأداة التفعيل وCI في الفرع الرئيسي `main` (#17, #18, #19, #20).
 - استعادة وتطبيق نظام التصميم الرسمي `HisnTheme` و`HisnUiComponents` (`Deep Navy #1F2D3F`، `Turquoise #13DCC1`، `Premium Gold #C6A15B`، `Pure White #FFFFFF`) مع السمة الليلية الداكنة (`#0F1722`) في `themes.xml`.

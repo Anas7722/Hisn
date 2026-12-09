@@ -94,7 +94,7 @@ class WindowGenderOverlayRenderer(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = if (roundedCorners) 14f * density else 0f
-                setColor(Color.argb(244, 24, 34, 48))
+                setColor(Color.argb(252, 24, 34, 48))
                 if (roundedCorners) {
                     setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.argb(140, 198, 161, 91))
                 }
@@ -124,7 +124,6 @@ class WindowGenderOverlayRenderer(
         private const val OVERLAY_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_SECURE
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
     }
 }

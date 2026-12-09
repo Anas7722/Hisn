@@ -33,6 +33,7 @@ import org.hisn.vision.shield.R
 import org.hisn.vision.shield.ai.FrameChangeDetector
 import org.hisn.vision.shield.ai.GenderVisionAnalyzer
 import org.hisn.vision.shield.ai.LiteRtGenderVisionPipeline
+import org.hisn.vision.shield.ai.NormalizedRect
 import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
@@ -73,6 +74,8 @@ class HisnGenderVisionService : Service() {
     private var captureHeightPx: Int = 640
 
     private var reusableCaptureBitmap: Bitmap? = null
+    private var reusableRowBytes: ByteArray? = null
+    private var reusableRowPixels: IntArray? = null
     private var screenReceiverRegistered = false
 
     @Volatile
@@ -83,6 +86,9 @@ class HisnGenderVisionService : Service() {
 
     @Volatile
     private var isCaptureRunning = false
+
+    @Volatile
+    private var activeMaskedRegions: List<NormalizedRect> = emptyList()
 
     internal var analyzerFactory: (Context) -> GenderVisionAnalyzer = { ctx ->
         LiteRtGenderVisionPipeline.create(ctx)
@@ -195,6 +201,7 @@ class HisnGenderVisionService : Service() {
     internal fun onConfigurationChanged() {
         frameChangeDetector.reset()
         framePacer.reset()
+        activeMaskedRegions = emptyList()
         mainHandler.post { overlayRenderer?.clear() }
     }
 
@@ -301,6 +308,8 @@ class HisnGenderVisionService : Service() {
 
             val bitmap = copyImageToReusableBitmap(image) ?: return
             processCapturedBitmap(bitmap)
+        } catch (_: Throwable) {
+            // Keep capture thread alive on transient surface/buffer errors.
         } finally {
             runCatching { image.close() }
         }
@@ -317,11 +326,13 @@ class HisnGenderVisionService : Service() {
     private fun processCapturedBitmap(bitmap: Bitmap) {
         val currentStore = store ?: GenderVisionStore(applicationContext)
         if (!currentStore.isDesiredEnabled()) {
+            activeMaskedRegions = emptyList()
             mainHandler.post { overlayRenderer?.clear() }
             return
         }
 
         if (isScreenOff) {
+            activeMaskedRegions = emptyList()
             mainHandler.post { overlayRenderer?.clear() }
             GenderVisionController.onServicePauseState(GenderVisionActivationMode.PAUSED_SCREEN_OFF)
             return
@@ -330,12 +341,14 @@ class HisnGenderVisionService : Service() {
         val scope = currentStore.getAppScope()
         val foregroundPkg = ForegroundAppTracker.currentForegroundPackage()
         if (ForegroundAppTracker.isPackageExcluded(applicationContext, foregroundPkg, scope)) {
+            activeMaskedRegions = emptyList()
             mainHandler.post { overlayRenderer?.clear() }
             GenderVisionController.onServicePauseState(GenderVisionActivationMode.PAUSED_EXCLUDED_APP)
             return
         }
 
         if (isSolidBlackFrame(bitmap)) {
+            activeMaskedRegions = emptyList()
             mainHandler.post { overlayRenderer?.clear() }
             GenderVisionController.onServicePauseState(GenderVisionActivationMode.PAUSED_SECURE_WINDOW)
             return
@@ -344,7 +357,7 @@ class HisnGenderVisionService : Service() {
         val blurStyle = currentStore.getBlurStyle()
         val target = currentStore.getTarget()
 
-        val hasChanged = frameChangeDetector.hasSignificantChange(bitmap)
+        val hasChanged = frameChangeDetector.hasSignificantChange(bitmap, activeMaskedRegions)
         framePacer.recordFrameMotion(hasChanged)
         if (!hasChanged) {
             GenderVisionController.onServiceStaticFrameSkipped(blurStyle)
@@ -357,11 +370,13 @@ class HisnGenderVisionService : Service() {
             target = target,
             blurStyle = blurStyle,
         )
+        activeMaskedRegions = result.blurRegions.map { it.box }
 
         val sw = screenWidthPx
         val sh = screenHeightPx
         mainHandler.post {
             if (isScreenOff || !isContentVisible) {
+                activeMaskedRegions = emptyList()
                 overlayRenderer?.clear()
             } else {
                 overlayRenderer?.render(
@@ -399,25 +414,34 @@ class HisnGenderVisionService : Service() {
         }
 
         val rowPadding = rowStride - pixelStride * width
-        if (rowPadding == 0) {
+        if (rowPadding == 0 && buffer.remaining() >= width * height * 4) {
             bitmap.copyPixelsFromBuffer(buffer)
             return bitmap
         }
 
-        val strideWidth = width + rowPadding / pixelStride
-        var padded: Bitmap? = null
-        try {
-            padded = Bitmap.createBitmap(strideWidth, height, Bitmap.Config.ARGB_8888)
-            padded.copyPixelsFromBuffer(buffer)
-            val rowPixels = IntArray(width)
-            for (y in 0 until height) {
-                padded.getPixels(rowPixels, 0, width, 0, y, width, 1)
-                bitmap.setPixels(rowPixels, 0, width, 0, y, width, 1)
+        val rowBytesCount = width * pixelStride
+        val rowBytes = reusableRowBytes?.takeIf { it.size >= rowBytesCount }
+            ?: ByteArray(rowBytesCount).also { reusableRowBytes = it }
+        val rowPixels = reusableRowPixels?.takeIf { it.size >= width }
+            ?: IntArray(width).also { reusableRowPixels = it }
+
+        val bufLimit = buffer.limit()
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            if (rowOffset + rowBytesCount > bufLimit) break
+            buffer.position(rowOffset)
+            buffer.get(rowBytes, 0, rowBytesCount)
+            for (x in 0 until width) {
+                val base = x * pixelStride
+                val r = rowBytes[base].toInt() and 0xFF
+                val g = rowBytes[base + 1].toInt() and 0xFF
+                val b = rowBytes[base + 2].toInt() and 0xFF
+                val a = rowBytes[base + 3].toInt() and 0xFF
+                rowPixels[x] = (a shl 24) or (r shl 16) or (g shl 8) or b
             }
-            return bitmap
-        } finally {
-            padded?.recycle()
+            bitmap.setPixels(rowPixels, 0, width, 0, y, width, 1)
         }
+        return bitmap
     }
 
     private fun isSolidBlackFrame(bitmap: Bitmap): Boolean {
@@ -440,6 +464,7 @@ class HisnGenderVisionService : Service() {
 
     internal fun handleScreenOff() {
         isScreenOff = true
+        activeMaskedRegions = emptyList()
         frameChangeDetector.reset()
         framePacer.reset()
         mainHandler.post { overlayRenderer?.clear() }
@@ -451,6 +476,7 @@ class HisnGenderVisionService : Service() {
 
     internal fun handleScreenOn() {
         isScreenOff = false
+        activeMaskedRegions = emptyList()
         frameChangeDetector.reset()
         framePacer.reset()
     }
@@ -503,8 +529,17 @@ class HisnGenderVisionService : Service() {
                 screenHeightPx = metrics.heightPixels.coerceAtLeast(1)
             }
         } else {
-            screenWidthPx = metrics.widthPixels.coerceAtLeast(1)
-            screenHeightPx = metrics.heightPixels.coerceAtLeast(1)
+            val realMetrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager?.defaultDisplay?.getRealMetrics(realMetrics)
+            if (realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
+                screenWidthPx = realMetrics.widthPixels
+                screenHeightPx = realMetrics.heightPixels
+                screenDensityDpi = realMetrics.densityDpi.coerceAtLeast(160)
+            } else {
+                screenWidthPx = metrics.widthPixels.coerceAtLeast(1)
+                screenHeightPx = metrics.heightPixels.coerceAtLeast(1)
+            }
         }
         val (cw, ch) = computeDownscaledDimensions(screenWidthPx, screenHeightPx)
         captureWidthPx = cw
