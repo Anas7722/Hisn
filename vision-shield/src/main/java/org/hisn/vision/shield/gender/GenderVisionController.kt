@@ -103,6 +103,9 @@ object GenderVisionController {
             strategy = VisionFilterStrategy.GenderBlur(target),
             target = target,
             blurStyle = blurStyle,
+            blurAmountPx = store.getBlurAmountPx(),
+            strictnessPercent = store.getStrictnessPercent(),
+            grayscaleBlur = store.isGrayscaleBlurEnabled(),
             appScope = scope,
             activationMode = mode,
             metrics = _state.value.metrics,
@@ -125,6 +128,9 @@ object GenderVisionController {
             strategy = VisionFilterStrategy.Off,
             target = store.getTarget(),
             blurStyle = store.getBlurStyle(),
+            blurAmountPx = store.getBlurAmountPx(),
+            strictnessPercent = store.getStrictnessPercent(),
+            grayscaleBlur = store.isGrayscaleBlurEnabled(),
             appScope = store.getAppScope(),
             activationMode = GenderVisionActivationMode.DISABLED,
             metrics = GenderVisionMetrics(),
@@ -175,6 +181,9 @@ object GenderVisionController {
             strategy = strategy,
             target = target,
             blurStyle = blurStyle,
+            blurAmountPx = store.getBlurAmountPx(),
+            strictnessPercent = store.getStrictnessPercent(),
+            grayscaleBlur = store.isGrayscaleBlurEnabled(),
             appScope = scope,
             activationMode = mode,
             metrics = _state.value.metrics,
@@ -187,6 +196,9 @@ object GenderVisionController {
     internal fun notifyConfigurationUpdated(store: GenderVisionStore) {
         val target = store.getTarget()
         val blurStyle = store.getBlurStyle()
+        val blurAmountPx = store.getBlurAmountPx()
+        val strictnessPercent = store.getStrictnessPercent()
+        val grayscaleBlur = store.isGrayscaleBlurEnabled()
         val scope = store.getAppScope()
         _state.update { current ->
             val updatedMode = when (current.activationMode) {
@@ -207,6 +219,9 @@ object GenderVisionController {
                 },
                 target = target,
                 blurStyle = blurStyle,
+                blurAmountPx = blurAmountPx,
+                strictnessPercent = strictnessPercent,
+                grayscaleBlur = grayscaleBlur,
                 appScope = scope,
                 activationMode = updatedMode,
             )

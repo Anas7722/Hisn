@@ -362,6 +362,13 @@ class MainActivity : ComponentActivity() {
                                                 onStopGenderVision = { viewModel.onStopGenderVision() },
                                                 onSelectGenderTarget = { target -> viewModel.onSelectGenderTarget(target) },
                                                 onSelectVisionBlurStyle = { style -> viewModel.onSelectVisionBlurStyle(style) },
+                                                onSetVisionBlurAmountPx = { amount -> viewModel.onSetVisionBlurAmountPx(amount) },
+                                                onSetVisionStrictnessPercent = { percent ->
+                                                    viewModel.onSetVisionStrictnessPercent(percent)
+                                                },
+                                                onSetVisionGrayscaleBlur = { enabled ->
+                                                    viewModel.onSetVisionGrayscaleBlur(enabled)
+                                                },
                                                 onToggleGenderExcludedApp = { pkg -> viewModel.onToggleGenderExcludedApp(pkg) },
                                                 onStartCooldown24h = { viewModel.onStartCooldown24h() },
                                                 onCancelCooldown = { viewModel.onCancelCooldown() },

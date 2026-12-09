@@ -53,6 +53,24 @@ class GenderVisionEngine(
         return state.value
     }
 
+    fun setBlurAmountPx(amountPx: Int): GenderVisionShieldState {
+        store.setBlurAmountPx(amountPx)
+        GenderVisionController.notifyConfigurationUpdated(store)
+        return state.value
+    }
+
+    fun setStrictnessPercent(percent: Int): GenderVisionShieldState {
+        store.setStrictnessPercent(percent)
+        GenderVisionController.notifyConfigurationUpdated(store)
+        return state.value
+    }
+
+    fun setGrayscaleBlur(enabled: Boolean): GenderVisionShieldState {
+        store.setGrayscaleBlurEnabled(enabled)
+        GenderVisionController.notifyConfigurationUpdated(store)
+        return state.value
+    }
+
     fun updateAppScope(scope: VisionAppScope): GenderVisionShieldState {
         val excluded = if (scope is VisionAppScope.ExcludePackages) scope.excluded else emptySet()
         store.setExcludedPackages(excluded)

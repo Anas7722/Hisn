@@ -356,6 +356,9 @@ class HisnGenderVisionService : Service() {
 
         val blurStyle = currentStore.getBlurStyle()
         val target = currentStore.getTarget()
+        val blurAmountPx = currentStore.getBlurAmountPx()
+        val strictnessPercent = currentStore.getStrictnessPercent()
+        val grayscaleBlur = currentStore.isGrayscaleBlurEnabled()
 
         val hasChanged = frameChangeDetector.hasSignificantChange(bitmap, activeMaskedRegions)
         framePacer.recordFrameMotion(hasChanged)
@@ -369,14 +372,44 @@ class HisnGenderVisionService : Service() {
             frame = bitmap,
             target = target,
             blurStyle = blurStyle,
+            minConfidence = GenderVisionStore.strictnessToMinConfidence(strictnessPercent),
         )
         activeMaskedRegions = result.blurRegions.map { it.box }
 
+        val blurStartNs = System.nanoTime()
+        val preblurredBitmaps: List<Bitmap?> = if (result.blurRegions.isEmpty()) {
+            emptyList()
+        } else if (result.shouldBlurFullScreen) {
+            listOf(
+                FastInMemoryBlurEngine.blurRegion(
+                    source = bitmap,
+                    normalizedBox = NormalizedRect(0f, 0f, 1f, 1f),
+                    blurAmountPx = blurAmountPx,
+                    grayscale = grayscaleBlur,
+                ),
+            )
+        } else {
+            result.blurRegions
+                .take(WindowGenderOverlayRenderer.MAX_BLUR_OVERLAYS)
+                .map { region ->
+                    FastInMemoryBlurEngine.blurRegion(
+                        source = bitmap,
+                        normalizedBox = region.box,
+                        blurAmountPx = blurAmountPx,
+                        grayscale = grayscaleBlur,
+                    )
+                }
+        }
+        val blurElapsedMs = ((System.nanoTime() - blurStartNs) / 1_000_000L).coerceAtLeast(0L)
+
         val sw = screenWidthPx
         val sh = screenHeightPx
-        mainHandler.post {
-            if (isScreenOff || !isContentVisible) {
+        val posted = mainHandler.post {
+            if (isScreenOff || !isContentVisible || overlayRenderer == null) {
                 activeMaskedRegions = emptyList()
+                preblurredBitmaps.forEach { patch ->
+                    if (patch != null && !patch.isRecycled) patch.recycle()
+                }
                 overlayRenderer?.clear()
             } else {
                 overlayRenderer?.render(
@@ -384,13 +417,21 @@ class HisnGenderVisionService : Service() {
                     fullScreen = result.shouldBlurFullScreen,
                     screenWidthPx = sw,
                     screenHeightPx = sh,
+                    blurAmountPx = blurAmountPx,
+                    grayscaleBlur = grayscaleBlur,
+                    preblurredBitmaps = preblurredBitmaps,
                 )
+            }
+        }
+        if (!posted) {
+            preblurredBitmaps.forEach { patch ->
+                if (patch != null && !patch.isRecycled) patch.recycle()
             }
         }
 
         GenderVisionController.onServiceActiveFrameAnalyzed(
             blurStyle = blurStyle,
-            latencyMs = result.inferenceLatencyMs,
+            latencyMs = result.inferenceLatencyMs + blurElapsedMs,
             activeRegionCount = result.blurRegions.size,
         )
     }

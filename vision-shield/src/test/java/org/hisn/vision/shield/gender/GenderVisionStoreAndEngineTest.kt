@@ -63,8 +63,23 @@ class GenderVisionStoreAndEngineTest {
         // Configure target and blur style
         engine.setTarget(GenderTarget.BOTH)
         engine.setBlurStyle(VisionBlurStyle.FULL_SCREEN)
+        engine.setBlurAmountPx(32)
+        engine.setStrictnessPercent(80)
+        engine.setGrayscaleBlur(false)
         assertEquals(GenderTarget.BOTH, engine.state.value.target)
         assertEquals(VisionBlurStyle.FULL_SCREEN, engine.state.value.blurStyle)
+        assertEquals(32, engine.state.value.blurAmountPx)
+        assertEquals(80, engine.state.value.strictnessPercent)
+        assertFalse(engine.state.value.grayscaleBlur)
+
+        // Clamping & strictness threshold mapping
+        engine.setBlurAmountPx(999)
+        engine.setStrictnessPercent(-5)
+        assertEquals(GenderVisionStore.MAX_BLUR_AMOUNT_PX, engine.state.value.blurAmountPx)
+        assertEquals(GenderVisionStore.MIN_STRICTNESS_PERCENT, engine.state.value.strictnessPercent)
+        assertEquals(0.85f, GenderVisionStore.strictnessToMinConfidence(0), 0.001f)
+        assertEquals(0.60f, GenderVisionStore.strictnessToMinConfidence(50), 0.001f)
+        assertEquals(0.35f, GenderVisionStore.strictnessToMinConfidence(100), 0.001f)
 
         // Universal app scope: YouTube, TikTok, Gallery, local video players are all filtered unless excluded
         assertFalse(ForegroundAppTracker.isPackageExcluded(context, "com.google.android.youtube", VisionAppScope.AllApps))

@@ -8,8 +8,12 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.hisn.vision.shield.ai.LiteRtGenderVisionPipeline
+import org.hisn.vision.shield.ai.NormalizedRect
 import org.hisn.vision.shield.ai.VisionBlurStyle
+import org.hisn.vision.shield.gender.FastInMemoryBlurEngine
+import org.hisn.vision.shield.gender.GenderVisionStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -86,6 +90,59 @@ class GenderVisionOnDeviceVerificationTest {
                 context.externalCacheDir,
             )
             assertEquals("Zero-Disk-Write violated on device", storageBefore, storageAfter)
+        } finally {
+            frame.recycle()
+            pipeline.close()
+        }
+    }
+
+    @Test
+    fun inferencePlusHaramBlurRunsUnder120msWithZeroDiskWrites() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val storageBefore = snapshotDirs(
+            context.filesDir,
+            context.cacheDir,
+            context.noBackupFilesDir,
+            context.externalCacheDir,
+        )
+        val pipeline = LiteRtGenderVisionPipeline.create(context)
+        val frame = buildSyntheticPortraitFrame(360, 640)
+        try {
+            pipeline.analyzeFrame(frame, GenderTarget.FEMALE, VisionBlurStyle.TARGETED_BOUNDING_BOX)
+            var totalMs = 0L
+            val iterations = 10
+            for (i in 0 until iterations) {
+                val res = pipeline.analyzeFrame(
+                    frame = frame,
+                    target = GenderTarget.FEMALE,
+                    blurStyle = VisionBlurStyle.TARGETED_BOUNDING_BOX,
+                    minConfidence = GenderVisionStore.strictnessToMinConfidence(50),
+                )
+                val blurStartNs = System.nanoTime()
+                val patch = FastInMemoryBlurEngine.blurRegion(
+                    source = frame,
+                    normalizedBox = NormalizedRect(0.2f, 0.1f, 0.8f, 0.9f),
+                    blurAmountPx = 20,
+                    grayscale = true,
+                )
+                val blurMs = ((System.nanoTime() - blurStartNs) / 1_000_000L).coerceAtLeast(0L)
+                assertNotNull(patch)
+                patch?.recycle()
+                totalMs += res.inferenceLatencyMs + blurMs
+            }
+            val avgCombinedMs = totalMs / iterations
+            Log.i("HisnVisionTest", "AVG_COMBINED_BLUR_LATENCY_MS=$avgCombinedMs")
+            assertTrue(
+                "Expected combined inference + real blur latency < 120ms, was ${avgCombinedMs}ms",
+                avgCombinedMs < 120L,
+            )
+            val storageAfter = snapshotDirs(
+                context.filesDir,
+                context.cacheDir,
+                context.noBackupFilesDir,
+                context.externalCacheDir,
+            )
+            assertEquals("Zero-Disk-Write violated during blur patch generation", storageBefore, storageAfter)
         } finally {
             frame.recycle()
             pipeline.close()

@@ -698,6 +698,42 @@ class ShieldViewModel(
         }
     }
 
+    fun onSetVisionBlurAmountPx(amountPx: Int) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    genderVisionEngine.setBlurAmountPx(amountPx)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onSetVisionStrictnessPercent(percent: Int) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    genderVisionEngine.setStrictnessPercent(percent)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
+    fun onSetVisionGrayscaleBlur(enabled: Boolean) {
+        viewModelScope.launch {
+            actionMutex.withLock {
+                val snapshot = withContext(ioDispatcher) {
+                    genderVisionEngine.setGrayscaleBlur(enabled)
+                    collectSnapshot()
+                }
+                applySnapshot(snapshot)
+            }
+        }
+    }
+
     fun onToggleGenderExcludedApp(packageName: String) {
         viewModelScope.launch {
             actionMutex.withLock {

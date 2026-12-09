@@ -62,11 +62,58 @@ class GenderVisionStore(
         return if (excluded.isEmpty()) VisionAppScope.AllApps else VisionAppScope.ExcludePackages(excluded)
     }
 
+    @Synchronized
+    fun getBlurAmountPx(): Int =
+        prefs.getInt(KEY_BLUR_AMOUNT_PX, DEFAULT_BLUR_AMOUNT_PX)
+            .coerceIn(MIN_BLUR_AMOUNT_PX, MAX_BLUR_AMOUNT_PX)
+
+    @Synchronized
+    fun setBlurAmountPx(amountPx: Int) {
+        val clamped = amountPx.coerceIn(MIN_BLUR_AMOUNT_PX, MAX_BLUR_AMOUNT_PX)
+        prefs.edit().putInt(KEY_BLUR_AMOUNT_PX, clamped).commit()
+    }
+
+    @Synchronized
+    fun getStrictnessPercent(): Int =
+        prefs.getInt(KEY_STRICTNESS_PERCENT, DEFAULT_STRICTNESS_PERCENT)
+            .coerceIn(MIN_STRICTNESS_PERCENT, MAX_STRICTNESS_PERCENT)
+
+    @Synchronized
+    fun setStrictnessPercent(percent: Int) {
+        val clamped = percent.coerceIn(MIN_STRICTNESS_PERCENT, MAX_STRICTNESS_PERCENT)
+        prefs.edit().putInt(KEY_STRICTNESS_PERCENT, clamped).commit()
+    }
+
+    @Synchronized
+    fun isGrayscaleBlurEnabled(): Boolean =
+        prefs.getBoolean(KEY_GRAYSCALE_BLUR, DEFAULT_GRAYSCALE_BLUR)
+
+    @Synchronized
+    fun setGrayscaleBlurEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GRAYSCALE_BLUR, enabled).commit()
+    }
+
     companion object {
         const val DEFAULT_PREFS_NAME = "hisn_vision_gender_store"
+        const val MIN_BLUR_AMOUNT_PX = 10
+        const val MAX_BLUR_AMOUNT_PX = 40
+        const val DEFAULT_BLUR_AMOUNT_PX = 20
+        const val MIN_STRICTNESS_PERCENT = 0
+        const val MAX_STRICTNESS_PERCENT = 100
+        const val DEFAULT_STRICTNESS_PERCENT = 50
+        const val DEFAULT_GRAYSCALE_BLUR = true
+
         private const val KEY_DESIRED_ENABLED = "desired_enabled"
         private const val KEY_TARGET = "gender_target"
         private const val KEY_BLUR_STYLE = "blur_style"
         private const val KEY_EXCLUDED_PACKAGES = "excluded_packages"
+        private const val KEY_BLUR_AMOUNT_PX = "blur_amount_px"
+        private const val KEY_STRICTNESS_PERCENT = "strictness_percent"
+        private const val KEY_GRAYSCALE_BLUR = "grayscale_blur"
+
+        fun strictnessToMinConfidence(strictnessPercent: Int): Float {
+            val normalized = strictnessPercent.coerceIn(MIN_STRICTNESS_PERCENT, MAX_STRICTNESS_PERCENT) / 100f
+            return 0.85f - normalized * 0.50f
+        }
     }
 }

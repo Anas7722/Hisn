@@ -36,6 +36,9 @@ class HisnGenderVisionServiceApiCompatTest {
         var renderCalls = 0
         var clearCalls = 0
         var lastFullScreen = false
+        var lastBlurAmountPx = 0
+        var lastGrayscaleBlur = false
+        var lastPreblurredCount = 0
         var lastRegions: List<BlurRegion> = emptyList()
 
         override fun render(
@@ -43,9 +46,17 @@ class HisnGenderVisionServiceApiCompatTest {
             fullScreen: Boolean,
             screenWidthPx: Int,
             screenHeightPx: Int,
+            sourceFrame: Bitmap?,
+            blurAmountPx: Int,
+            grayscaleBlur: Boolean,
+            preblurredBitmaps: List<Bitmap?>,
         ) {
             renderCalls++
             lastFullScreen = fullScreen
+            lastBlurAmountPx = blurAmountPx
+            lastGrayscaleBlur = grayscaleBlur
+            lastPreblurredCount = preblurredBitmaps.count { it != null && !it.isRecycled }
+            preblurredBitmaps.forEach { if (it != null && !it.isRecycled) it.recycle() }
             lastRegions = regions
         }
 
@@ -57,6 +68,7 @@ class HisnGenderVisionServiceApiCompatTest {
 
     private class FakeGenderAnalyzer : GenderVisionAnalyzer {
         var analyzeCalls = 0
+        var lastMinConfidence = 0f
 
         override fun analyzeFrame(
             frame: Bitmap,
@@ -65,6 +77,7 @@ class HisnGenderVisionServiceApiCompatTest {
             minConfidence: Float,
         ): FrameAnalysisResult {
             analyzeCalls++
+            lastMinConfidence = minConfidence
             val region = if (blurStyle == VisionBlurStyle.FULL_SCREEN) {
                 BlurRegion(NormalizedRect(0f, 0f, 1f, 1f), DetectedGender.FEMALE, 0.94f)
             } else {
@@ -154,16 +167,23 @@ class HisnGenderVisionServiceApiCompatTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals(0, fakeAnalyzer2.analyzeCalls)
 
-        // Screen on + active YouTube frame -> runs analyzer once, renders targeted overlay, skips static repeat
+        // Screen on + active YouTube frame -> runs analyzer once, renders targeted blurred patch, skips static repeat
+        store.setBlurAmountPx(25)
+        store.setStrictnessPercent(70)
+        store.setGrayscaleBlurEnabled(true)
         service2.setAnalyzerForTest(fakeAnalyzer2)
         service2.handleScreenOn()
         service2.processCapturedBitmapForTest(nonBlackFrame)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, fakeAnalyzer2.analyzeCalls)
+        assertEquals(GenderVisionStore.strictnessToMinConfidence(70), fakeAnalyzer2.lastMinConfidence, 0.001f)
         assertEquals(1, recorder2.renderCalls)
+        assertEquals(25, recorder2.lastBlurAmountPx)
+        assertTrue(recorder2.lastGrayscaleBlur)
+        assertEquals(1, recorder2.lastPreblurredCount)
         assertFalse(recorder2.lastFullScreen)
         assertEquals(GenderVisionActivationMode.ACTIVE_TARGETED_BLUR, GenderVisionController.state.value.activationMode)
-        assertEquals(24L, GenderVisionController.state.value.metrics.lastLatencyMs)
+        assertTrue(GenderVisionController.state.value.metrics.lastLatencyMs >= 24L)
 
         // Identical static frame -> 0 FPS AI inference skip
         service2.processCapturedBitmapForTest(nonBlackFrame)
@@ -199,6 +219,45 @@ class HisnGenderVisionServiceApiCompatTest {
         nonBlackFrame.recycle()
         controller2.destroy()
         controller.destroy()
+    }
+
+    @Test
+    fun `window overlay renderer generates real blurred patches and recycles bitmaps on clear`() {
+        val app = RuntimeEnvironment.getApplication()
+        val wm = app.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val renderer = WindowGenderOverlayRenderer(app, wm)
+        val sourceFrame = Bitmap.createBitmap(120, 200, Bitmap.Config.ARGB_8888)
+        sourceFrame.eraseColor(Color.rgb(180, 120, 90))
+
+        val region = BlurRegion(NormalizedRect(0.2f, 0.2f, 0.7f, 0.8f), DetectedGender.FEMALE, 0.92f)
+        renderer.render(
+            regions = listOf(region),
+            fullScreen = false,
+            screenWidthPx = 1080,
+            screenHeightPx = 1920,
+            sourceFrame = sourceFrame,
+            blurAmountPx = 25,
+            grayscaleBlur = true,
+        )
+        assertEquals(1, renderer.activeOverlayCountForTest())
+        assertEquals(1, renderer.activeBitmapCountForTest())
+
+        renderer.render(
+            regions = listOf(BlurRegion(NormalizedRect(0f, 0f, 1f, 1f), DetectedGender.FEMALE, 0.95f)),
+            fullScreen = true,
+            screenWidthPx = 1080,
+            screenHeightPx = 1920,
+            sourceFrame = sourceFrame,
+            blurAmountPx = 35,
+            grayscaleBlur = false,
+        )
+        assertEquals(1, renderer.activeOverlayCountForTest())
+        assertEquals(1, renderer.activeBitmapCountForTest())
+
+        renderer.clear()
+        assertEquals(0, renderer.activeOverlayCountForTest())
+        assertEquals(0, renderer.activeBitmapCountForTest())
+        sourceFrame.recycle()
     }
 
     private fun snapshotStorage(vararg dirs: File?): Set<String> =
