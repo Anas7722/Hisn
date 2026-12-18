@@ -9,6 +9,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Revision -notmatch '^[0-9a-fA-F]{40}$' -and $Revision -notmatch '^[A-Za-z0-9._-]+$') {
+    throw "Invalid -Revision value: '$Revision'"
+}
+if ($Revision -eq "main") {
+    Write-Warning "Using mutable branch 'main'. Pass a 40-char commit SHA via -Revision for reproducible verification."
+}
+
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $baseUrl = "https://huggingface.co/Arm/yolo11n-int8-litert-vivo-x300/resolve/$Revision"
@@ -25,11 +33,15 @@ foreach ($f in $files) {
 }
 
 Write-Host "Verifying SHA256SUMS entry for yolo11n_android_litert_optimized.tflite..."
-$expectedLine = Get-Content (Join-Path $OutDir "SHA256SUMS") | Where-Object { $_ -match "yolo11n_android_litert_optimized\.tflite" } | Select-Object -First 1
-if (-not $expectedLine) {
-    throw "No checksum entry found for yolo11n_android_litert_optimized.tflite in SHA256SUMS!"
+$strictPattern = '^\s*([0-9a-fA-F]{64})\s+\*?yolo11n_android_litert_optimized\.tflite\s*$'
+$expectedMatch = Get-Content (Join-Path $OutDir "SHA256SUMS") |
+    Where-Object { $_ -match $strictPattern } |
+    Select-Object -First 1
+if (-not $expectedMatch) {
+    throw "No strict SHA256 entry found for yolo11n_android_litert_optimized.tflite in SHA256SUMS!"
 }
-$expectedHash = ($expectedLine -split '\s+')[0].ToUpperInvariant()
+$null = $expectedMatch -match $strictPattern
+$expectedHash = $matches[1].ToUpperInvariant()
 $actualHash = (Get-FileHash -Algorithm SHA256 (Join-Path $OutDir "yolo11n_android_litert_optimized.tflite")).Hash.ToUpperInvariant()
 
 if ($actualHash -ne $expectedHash) {

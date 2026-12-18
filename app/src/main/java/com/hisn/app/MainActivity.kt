@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
+import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
 
     private val engine by lazy { HisnNative(inputSize = 320) }
+    private val bgExecutor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,6 +35,7 @@ class MainActivity : ComponentActivity() {
                     var vulkanReady by remember { mutableStateOf(engine.isVulkanReady()) }
                     var modelLoaded by remember { mutableStateOf(engine.isModelLoaded()) }
                     var initMs by remember { mutableStateOf<Double?>(null) }
+                    var isInitializing by remember { mutableStateOf(false) }
 
                     Column(
                         modifier = Modifier
@@ -45,17 +48,30 @@ class MainActivity : ComponentActivity() {
                         Text(text = "Vulkan جاهز: ${if (vulkanReady) "نعم" else "لا"}")
                         Text(text = "النموذج محمّل: ${if (modelLoaded) "نعم" else "لا (بانتظار ملف INT8)"}")
                         initMs?.let { Text(text = "زمن التهيئة: ${"%.1f".format(it)} ms") }
-                        Button(onClick = {
-                            val modelFile = File(getExternalFilesDir(null), "yolo11n_android_litert_optimized.tflite")
-                            val path = if (modelFile.exists()) modelFile.absolutePath else ""
-                            val t0 = System.nanoTime()
-                            engine.initialize(path)
-                            initMs = (System.nanoTime() - t0) / 1_000_000.0
-                            backend = engine.activeBackend()
-                            vulkanReady = engine.isVulkanReady()
-                            modelLoaded = engine.isModelLoaded()
-                        }) {
-                            Text("تهيئة المحرك")
+                        Button(
+                            enabled = !isInitializing,
+                            onClick = {
+                                isInitializing = true
+                                val modelFile = File(getExternalFilesDir(null), "yolo11n_android_litert_optimized.tflite")
+                                val path = if (modelFile.exists()) modelFile.absolutePath else ""
+                                bgExecutor.execute {
+                                    val t0 = System.nanoTime()
+                                    engine.initialize(path)
+                                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                                    val newBackend = engine.activeBackend()
+                                    val newVulkan = engine.isVulkanReady()
+                                    val newLoaded = engine.isModelLoaded()
+                                    runOnUiThread {
+                                        initMs = elapsedMs
+                                        backend = newBackend
+                                        vulkanReady = newVulkan
+                                        modelLoaded = newLoaded
+                                        isInitializing = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(if (isInitializing) "جاري التهيئة..." else "تهيئة المحرك")
                         }
                     }
                 }
@@ -64,6 +80,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        bgExecutor.shutdownNow()
         engine.close()
         super.onDestroy()
     }
