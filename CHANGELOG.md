@@ -48,7 +48,10 @@ Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tf
 - **PR #49:** Deterministically initialized non-FP32 (INT8/UINT8) input buffers in `litert_gpu_bench.cpp`, failed with non-zero exit on missing `SHA256SUMS` entry in `fetch_yolo11n_model.ps1`, and added `-Revision` pinning.
 - **PR #50:** Synchronized `HisnNative.handle` lifecycle via `synchronized(lock)` and added `-DHISN_HAS_LITERT=1` + `litert_gpu_bench.cpp` compile checks to Android CI.
 
+- **PR (`feat/gradle-litert-apk-ci`):** Enabled `HISN_WITH_LITERT=ON` inside the Android Gradle APK build (`app/build.gradle.kts`, `engine/CMakeLists.txt`), extracted `libLiteRt.so` + `libLiteRtClGlAccelerator.so` (LiteRT `2.5.0`) cleanly without Kotlin wrapper conflict, bumped AGP to `8.6.0`, updated `MainActivity.kt` to load `yolo11n_android_litert_optimized.tflite` from `getExternalFilesDir(null)` and measure init time, and added `:app:assembleDebug` to Android CI.
+  - Verified APK build (`app-debug.apk`): **`34,008,671` bytes (`32.4 MB`)** with `libhisn_engine.so` (`64,640 B`), `libLiteRt.so` (`6,181,944 B`), `libLiteRtClGlAccelerator.so` (`4,218,336 B`), `libc++_shared.so` (`1,292,896 B`).
+  - Verified live launch & re-init on **Samsung Galaxy S24 Ultra (`SM-S928U1` / Android 16 API 36)**: `GPU (OpenCL / Vulkan)`, `Vulkan جاهز: نعم`, `النموذج محمّل: نعم`, 1st init **`229.9 ms`**, 2nd re-init **`237.3 ms`**, memory before model `PSS 116,109 KB / RSS 225,124 KB` → after model `PSS 185,818 KB / RSS 303,988 KB`.
+
 ### Still Open (Not Yet Verified)
-- Wiring `libLiteRt.so` & `HISN_WITH_LITERT=ON` into the Gradle APK build (requires CMake 3.22.1 + JDK 17/21 locally).
 - End-to-end GPU-resident `AHardwareBuffer → Vulkan → LiteRT → Dual Kawase Blur` frame timing `< 12 ms` (measured, not estimated).
-- Note: Commit `ea5351d` (`chore: clear repository to rebuild from scratch`) was pushed directly to `main` prior to PRs #38–#50.
+- Note: Commit `ea5351d` (`chore: clear repository to rebuild from scratch`) was pushed directly to `main` prior to PRs #38–#51.
