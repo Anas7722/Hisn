@@ -55,6 +55,21 @@ struct FrameTimings {
     bool skippedByGate = false;
 };
 
+enum class ImageEvalStatus : int32_t {
+    SafeMiss = 0,
+    SafeCacheHit = 1,
+    UnsafeMiss = 2,
+    UnsafeCacheHit = 3,
+    UnverifiedBlur = 4,
+    ReadingModeBlur = 5,
+};
+
+struct ImageEvalResult {
+    ImageEvalStatus status = ImageEvalStatus::UnverifiedBlur;
+    float decisionMs = 0.0f;
+    uint8_t hammingDistance = 64;
+};
+
 struct EngineConfig {
     uint32_t inputSize = 320;      // 320 or 416
     uint32_t diffThreshold = 12;   // [0..255] per-pixel luma delta

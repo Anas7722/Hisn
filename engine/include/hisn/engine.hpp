@@ -26,7 +26,7 @@ public:
     bool initialize(const std::string& modelPath, const FallbackPolicy& policy = {});
     void shutdown() noexcept;
 
-    void setConfig(const EngineConfig& config) noexcept { config_ = config; }
+    void setConfig(const EngineConfig& config) noexcept;
     const EngineConfig& config() const noexcept { return config_; }
 
     // Processes a frame using pre-allocated buffers.
@@ -35,6 +35,15 @@ public:
                         std::span<const float> inputRgb,
                         std::span<BoundingBox> outBoxes,
                         FrameTimings& timings) noexcept;
+
+    // Evaluates a decoded RGBA8 image for the embedded browser (Phase 2).
+    // Uses dHash LRU cache first; on miss runs inference if model is loaded.
+    ImageEvalResult evaluateRgbaImage(std::span<const uint8_t> rgba,
+                                      uint32_t width,
+                                      uint32_t height,
+                                      uint32_t strideBytes) noexcept;
+
+    float lastDecisionMs() const noexcept { return lastDecisionMs_; }
 
     InferenceBackend activeBackend() const noexcept { return inference_.activeBackend(); }
     bool isModelLoaded() const noexcept { return inference_.isLoaded(); }
@@ -49,6 +58,9 @@ private:
     InferenceEngine inference_;
     NonMaxSuppression nms_;
     ImageHashCache hashCache_;
+    float lastDecisionMs_ = 0.0f;
+    std::vector<float> evalInputRgb_;
+    std::vector<BoundingBox> evalOutBoxes_;
     std::vector<BoundingBox> rawCandidates_;
     std::vector<BoundingBox> filteredCandidates_;
 };
