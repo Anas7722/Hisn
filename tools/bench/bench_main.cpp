@@ -1,10 +1,12 @@
 #include "hisn/engine.hpp"
 #include "hisn/nms.hpp"
+#include "hisn/yolo11_decoder.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -77,9 +79,41 @@ int main(int argc, char** argv) {
     std::printf("  Level 0 change pass  : %s\n", changedPassed ? "PASS" : "FAIL");
     std::printf("  NMS kept boxes       : %zu\n", kept);
 
+    // Verify YOLO11n [1, 84, 8400] decoder (Arm/yolo11n-int8-litert-vivo-x300 contract)
+    constexpr std::size_t kAnchors = 8400;
+    constexpr std::size_t kClasses = 80;
+    std::vector<float> fakeYolo((4 + kClasses) * kAnchors, 0.0f);
+    // Anchor 10: pixel coords centered at (320, 320), size (160, 160) -> [240..400]/640 = [0.375, 0.625]
+    fakeYolo[0 * kAnchors + 10] = 320.0f;
+    fakeYolo[1 * kAnchors + 10] = 320.0f;
+    fakeYolo[2 * kAnchors + 10] = 160.0f;
+    fakeYolo[3 * kAnchors + 10] = 160.0f;
+    fakeYolo[(4 + 0) * kAnchors + 10] = 0.91f;
+
+    hisn::Yolo11Params yoloParams{};
+    std::array<hisn::BoundingBox, 16> decoded{};
+    const auto tDec0 = std::chrono::steady_clock::now();
+    std::size_t decCount = 0;
+    for (int i = 0; i < iterations; ++i) {
+        decCount = hisn::decodeYolo11Output(fakeYolo, yoloParams, decoded);
+    }
+    const auto tDec1 = std::chrono::steady_clock::now();
+    const float avgDecMs =
+        std::chrono::duration<float, std::milli>(tDec1 - tDec0).count() / static_cast<float>(iterations);
+
+    const bool yoloOk = (decCount == 1 &&
+                         std::fabs(decoded[0].x1 - 0.375f) < 1e-4f &&
+                         std::fabs(decoded[0].x2 - 0.625f) < 1e-4f &&
+                         std::fabs(decoded[0].score - 0.91f) < 1e-4f);
+    std::printf("  YOLO11n [1,84,8400]  : %s (decoded=%zu, x1=%.3f, x2=%.3f)\n",
+                yoloOk ? "PASS" : "FAIL", decCount,
+                decCount > 0 ? decoded[0].x1 : 0.0f,
+                decCount > 0 ? decoded[0].x2 : 0.0f);
+
     std::printf("\nCPU micro-timings (avg over %d iterations; NOT a real-device <12ms NPU benchmark):\n", iterations);
     std::printf("  Level 0 diff (CPU)   : %.4f ms\n", sumDiffMs / static_cast<float>(iterations));
+    std::printf("  YOLO11n decode (CPU) : %.4f ms\n", avgDecMs);
     std::printf("  NMS (1024 boxes)     : %.4f ms\n", avgNmsMs);
 
-    return (staticSkipped && changedPassed && kept > 0) ? 0 : 1;
+    return (staticSkipped && changedPassed && kept > 0 && yoloOk) ? 0 : 1;
 }

@@ -1,12 +1,44 @@
 #include "hisn/inference_engine.hpp"
+#include "hisn/yolo11_decoder.hpp"
 
 #include <array>
+#include <cstring>
 
 #ifdef HISN_HAS_LITERT
 #include "tensorflow/lite/c/c_api.h"
 #endif
 
 namespace hisn {
+
+namespace {
+
+#ifdef HISN_HAS_LITERT
+struct LiteRtState {
+    TfLiteModel* model = nullptr;
+    TfLiteInterpreterOptions* options = nullptr;
+    TfLiteInterpreter* interpreter = nullptr;
+};
+
+void destroyLiteRt(void*& handle) noexcept {
+    if (handle == nullptr) {
+        return;
+    }
+    auto* state = static_cast<LiteRtState*>(handle);
+    if (state->interpreter != nullptr) {
+        TfLiteInterpreterDelete(state->interpreter);
+    }
+    if (state->options != nullptr) {
+        TfLiteInterpreterOptionsDelete(state->options);
+    }
+    if (state->model != nullptr) {
+        TfLiteModelDelete(state->model);
+    }
+    delete state;
+    handle = nullptr;
+}
+#endif
+
+} // namespace
 
 InferenceEngine::InferenceEngine() = default;
 
@@ -81,9 +113,38 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
     (void)modelPath;
     (void)inputSize;
 #ifdef HISN_HAS_LITERT
-    // LiteRT C API model loading and delegate binding attach here when
-    // libtensorflowlite_c.so and QNN/GPU/XNNPACK delegates are linked.
-    return false;
+    auto* state = new LiteRtState();
+    state->model = TfLiteModelCreateFromFile(modelPath.c_str());
+    if (state->model == nullptr) {
+        void* raw = state;
+        destroyLiteRt(raw);
+        return false;
+    }
+
+    state->options = TfLiteInterpreterOptionsCreate();
+    TfLiteInterpreterOptionsSetNumThreads(state->options, 4);
+
+    // Delegate binding attaches here per backend (QNN, NeuroPilot, NNAPI, GPU, XNNPACK).
+    // Note: Arm/yolo11n-int8-litert-vivo-x300 uses XNNPACK + KleidiAI on CPU by default.
+    if (backend == InferenceBackend::NpuQnn ||
+        backend == InferenceBackend::NpuNeuroPilot ||
+        backend == InferenceBackend::NpuNnapi ||
+        backend == InferenceBackend::GpuDelegate) {
+        void* raw = state;
+        destroyLiteRt(raw);
+        return false;
+    }
+
+    state->interpreter = TfLiteInterpreterCreate(state->model, state->options);
+    if (state->interpreter == nullptr ||
+        TfLiteInterpreterAllocateTensors(state->interpreter) != kTfLiteOk) {
+        void* raw = state;
+        destroyLiteRt(raw);
+        return false;
+    }
+
+    nativeHandle_ = state;
+    return true;
 #else
     return false;
 #endif
@@ -91,10 +152,7 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
 
 void InferenceEngine::unload() noexcept {
 #ifdef HISN_HAS_LITERT
-    if (nativeHandle_ != nullptr) {
-        TfLiteInterpreterDelete(static_cast<TfLiteInterpreter*>(nativeHandle_));
-        nativeHandle_ = nullptr;
-    }
+    destroyLiteRt(nativeHandle_);
 #endif
     loaded_ = false;
     activeBackend_ = InferenceBackend::None;
@@ -102,15 +160,50 @@ void InferenceEngine::unload() noexcept {
 
 size_t InferenceEngine::infer(std::span<const float> inputRgb,
                               std::span<BoundingBox> outCandidates) noexcept {
-    (void)inputRgb;
-    (void)outCandidates;
     if (!loaded_) {
         return 0;
     }
 #ifdef HISN_HAS_LITERT
-    // Zero-allocation tensor copy/bind + invoke + decode into outCandidates.
-    return 0;
+    auto* state = static_cast<LiteRtState*>(nativeHandle_);
+    TfLiteTensor* input = TfLiteInterpreterGetInputTensor(state->interpreter, 0);
+    if (input == nullptr) {
+        return 0;
+    }
+    const std::size_t expectedBytes = TfLiteTensorByteSize(input);
+    const std::size_t providedBytes = inputRgb.size() * sizeof(float);
+    if (providedBytes < expectedBytes) {
+        return 0;
+    }
+
+    if (TfLiteTensorCopyFromBuffer(input, inputRgb.data(), expectedBytes) != kTfLiteOk) {
+        return 0;
+    }
+    if (TfLiteInterpreterInvoke(state->interpreter) != kTfLiteOk) {
+        return 0;
+    }
+
+    const TfLiteTensor* output = TfLiteInterpreterGetOutputTensor(state->interpreter, 0);
+    if (output == nullptr || TfLiteTensorType(output) != kTfLiteFloat32) {
+        return 0;
+    }
+
+    const std::size_t outCount = TfLiteTensorByteSize(output) / sizeof(float);
+    const auto* outPtr = static_cast<const float*>(TfLiteTensorData(output));
+    if (outPtr == nullptr) {
+        return 0;
+    }
+
+    Yolo11Params params{};
+    params.inputWidth = inputSize_;
+    params.inputHeight = inputSize_;
+    params.numClasses = 80;
+    params.numAnchors = 8400;
+    params.scoreThreshold = 0.25f;
+
+    return decodeYolo11Output(std::span<const float>(outPtr, outCount), params, outCandidates);
 #else
+    (void)inputRgb;
+    (void)outCandidates;
     return 0;
 #endif
 }
