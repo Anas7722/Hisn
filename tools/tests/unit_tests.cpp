@@ -207,6 +207,34 @@ void testImageHashCache() {
            "Cache clear resets entries and counters");
 }
 
+void testEvaluateRgbaImage() {
+    hisn::EngineConfig cfg{};
+    cfg.inputSize = 320;
+    hisn::HisnEngine engine(cfg);
+
+    std::vector<uint8_t> rgba(18 * 16 * 4, 128);
+    const auto noModel = engine.evaluateRgbaImage(rgba, 18, 16, 18 * 4);
+    expect(noModel.status == hisn::ImageEvalStatus::UnverifiedBlur,
+           "evaluateRgbaImage keeps image blurred when model is not loaded (Zero-Leak)");
+
+    // Seed cache to verify fast cache-hit path on scroll back.
+    const uint64_t hash = hisn::computeDHash64FromRgba(rgba, 18, 16, 18 * 4);
+    engine.hashCache().insert(hash, true);
+    const auto hitSafe = engine.evaluateRgbaImage(rgba, 18, 16, 18 * 4);
+    expect(hitSafe.status == hisn::ImageEvalStatus::SafeCacheHit && hitSafe.hammingDistance == 0,
+           "evaluateRgbaImage returns SafeCacheHit on cached safe hash");
+
+    cfg.readingMode = true;
+    engine.setConfig(cfg);
+    const auto reading = engine.evaluateRgbaImage(rgba, 18, 16, 18 * 4);
+    expect(reading.status == hisn::ImageEvalStatus::ReadingModeBlur,
+           "evaluateRgbaImage returns ReadingModeBlur when reading mode is enabled");
+
+    const auto bad = engine.evaluateRgbaImage(rgba, 0, 16, 0);
+    expect(bad.status == hisn::ImageEvalStatus::UnverifiedBlur,
+           "evaluateRgbaImage rejects zero dimensions");
+}
+
 } // namespace
 
 int main() {
@@ -215,6 +243,7 @@ int main() {
     testNmsBehavior();
     testLevel0Gate();
     testImageHashCache();
+    testEvaluateRgbaImage();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

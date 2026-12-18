@@ -1,5 +1,6 @@
 #include "hisn/engine.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace hisn {
@@ -16,13 +17,21 @@ float elapsedMs(Clock::time_point start, Clock::time_point end) noexcept {
 
 HisnEngine::HisnEngine(EngineConfig config)
     : config_(config),
-      nms_(4096) {
+      nms_(4096),
+      hashCache_(512, 4) {
+    const std::size_t side = config_.inputSize > 0 ? config_.inputSize : 320u;
+    evalInputRgb_.resize(side * side * 3u);
+    evalOutBoxes_.resize(config_.maxBoxes > 0 ? config_.maxBoxes : 64u);
     rawCandidates_.resize(4096);
     filteredCandidates_.resize(4096);
 }
 
 HisnEngine::~HisnEngine() {
     shutdown();
+}
+
+void HisnEngine::setConfig(const EngineConfig& config) noexcept {
+    config_ = config;
 }
 
 bool HisnEngine::initialize(const std::string& modelPath, const FallbackPolicy& policy) {
@@ -91,6 +100,95 @@ size_t HisnEngine::processFrame(std::span<const uint8_t> luma64,
     timings.blurMs = 0.0f;
     timings.totalMs = elapsedMs(tStart, t4);
     return outCount;
+}
+
+ImageEvalResult HisnEngine::evaluateRgbaImage(std::span<const uint8_t> rgba,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint32_t strideBytes) noexcept {
+    const auto tStart = Clock::now();
+    ImageEvalResult result{};
+
+    if (width == 0 || height == 0 || strideBytes < static_cast<uint64_t>(width) * 4u) {
+        result.status = ImageEvalStatus::UnverifiedBlur;
+        result.decisionMs = elapsedMs(tStart, Clock::now());
+        lastDecisionMs_ = result.decisionMs;
+        return result;
+    }
+
+    if (config_.readingMode) {
+        result.status = ImageEvalStatus::ReadingModeBlur;
+        result.decisionMs = elapsedMs(tStart, Clock::now());
+        lastDecisionMs_ = result.decisionMs;
+        return result;
+    }
+
+    const uint64_t hash = computeDHash64FromRgba(rgba, width, height, strideBytes);
+    const ImageHashVerdict cached = hashCache_.lookup(hash);
+    if (cached.hit) {
+        result.status = cached.safe ? ImageEvalStatus::SafeCacheHit
+                                    : ImageEvalStatus::UnsafeCacheHit;
+        result.hammingDistance = cached.hammingDistance;
+        result.decisionMs = elapsedMs(tStart, Clock::now());
+        lastDecisionMs_ = result.decisionMs;
+        return result;
+    }
+
+    if (!inference_.isLoaded()) {
+        // Zero-Leak policy: without a loaded model, keep the image blurred.
+        result.status = ImageEvalStatus::UnverifiedBlur;
+        result.decisionMs = elapsedMs(tStart, Clock::now());
+        lastDecisionMs_ = result.decisionMs;
+        return result;
+    }
+
+    // Nearest-neighbor resize into pre-allocated normalized CHW RGB buffer [0..1].
+    const uint32_t side = config_.inputSize > 0 ? config_.inputSize : 320u;
+    const std::size_t plane = static_cast<std::size_t>(side) * side;
+    if (evalInputRgb_.size() >= plane * 3u) {
+        for (uint32_t y = 0; y < side; ++y) {
+            const uint32_t sy = static_cast<uint32_t>(
+                (static_cast<uint64_t>(y) * height) / side);
+            const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * strideBytes;
+            const std::size_t dstRow = static_cast<std::size_t>(y) * side;
+            for (uint32_t x = 0; x < side; ++x) {
+                const uint32_t sx = static_cast<uint32_t>(
+                    (static_cast<uint64_t>(x) * width) / side);
+                const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
+                const std::size_t dstIdx = dstRow + x;
+                evalInputRgb_[dstIdx] = px[0] * (1.0f / 255.0f);
+                evalInputRgb_[plane + dstIdx] = px[1] * (1.0f / 255.0f);
+                evalInputRgb_[2u * plane + dstIdx] = px[2] * (1.0f / 255.0f);
+            }
+        }
+    }
+
+    const std::size_t rawCount = inference_.infer(
+        std::span<const float>(evalInputRgb_.data(), std::min(evalInputRgb_.size(), plane * 3u)),
+        rawCandidates_);
+
+    std::size_t enabledCount = 0;
+    for (std::size_t i = 0; i < rawCount; ++i) {
+        const auto idx = static_cast<std::size_t>(rawCandidates_[i].classId);
+        if (idx < config_.enabledClasses.size() && config_.enabledClasses[idx]) {
+            filteredCandidates_[enabledCount++] = rawCandidates_[i];
+        }
+    }
+
+    const std::size_t maxOut = std::min(evalOutBoxes_.size(), static_cast<std::size_t>(config_.maxBoxes));
+    const std::size_t outCount = nms_.apply(
+        std::span<const BoundingBox>(filteredCandidates_.data(), enabledCount),
+        config_.scoreThreshold,
+        config_.iouThreshold,
+        std::span<BoundingBox>(evalOutBoxes_.data(), maxOut));
+
+    const bool safe = (outCount == 0);
+    hashCache_.insert(hash, safe);
+
+    result.status = safe ? ImageEvalStatus::SafeMiss : ImageEvalStatus::UnsafeMiss;
+    result.decisionMs = elapsedMs(tStart, Clock::now());
+    lastDecisionMs_ = result.decisionMs;
+    return result;
 }
 
 } // namespace hisn
