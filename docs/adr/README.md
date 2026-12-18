@@ -16,9 +16,9 @@
 | [ADR-0003](./0003-litert-hybrid-inference-fallback.md) | محرك الاستدلال الهجين عبر LiteRT مع تسلسل NPU → GPU → CPU | مقبول |
 | [ADR-0004](./0004-gpu-dual-kawase-blur-and-tracking.md) | الطمس العتادي Dual Kawase Blur والتتبع الزمني ByteTrack/Kalman وكاش pHash | مقبول |
 | [ADR-0005](./0005-unified-model-distillation-qat-hnm.md) | نموذج واحد موحد متعدد المهام مع تقطير المعرفة و QAT INT8 و Hard Negative Mining | مقبول |
+| [ADR-0006](./0006-embedded-browser-engine-webview-vs-geckoview.md) | اختيار محرك المتصفح المدمج: Android WebView + `Blur-by-default` + `AImageDecoder` (C++) مقابل GeckoView | مقبول |
 
 ## قرارات مؤجلة (تُحسم في المراحل اللاحقة)
 
-- اختيار محرك المتصفح المدمج النهائي: `GeckoView` مقابل `Chromium/WebView` مخصص (قبل تنفيذ المرحلة 2).
 - اختيار معمارية النموذج النهائية بعد القياس على الجهاز: `YOLOv11n` مقابل `MobileNetV4-SSD` مقابل `RT-DETR` مصغّر (خلال المرحلة 1 و3).
 - مقارنة `LiteRT` مع `ExecuTorch` / `ONNX Runtime` في حال ظهرت قيود توافق أو أداء مع `QNN` أو `NeuroPilot`.
