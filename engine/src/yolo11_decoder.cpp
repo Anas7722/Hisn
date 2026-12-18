@@ -51,7 +51,8 @@ std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
         bestScore.fill(threshold);
         bestClass.fill(0xFFFFu);
 
-        if constexpr (UseNeon && HISN_USE_NEON) {
+#if HISN_USE_NEON
+        if constexpr (UseNeon) {
             const float32x4_t vThresh = vdupq_n_f32(threshold);
             for (std::size_t c = 0; c < classes; ++c) {
                 const float* row = base + (4 + c) * anchors + a0;
@@ -89,6 +90,18 @@ std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
                 }
             }
         }
+#else
+        for (std::size_t c = 0; c < classes; ++c) {
+            const float* row = base + (4 + c) * anchors + a0;
+            for (std::size_t k = 0; k < count; ++k) {
+                const float s = row[k];
+                if (s >= bestScore[k]) {
+                    bestScore[k] = s;
+                    bestClass[k] = static_cast<uint16_t>(c);
+                }
+            }
+        }
+#endif
 
         const float* cxRow = base + 0 * anchors + a0;
         const float* cyRow = base + 1 * anchors + a0;
