@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <limits>
 #include <vector>
 
 extern "C" {
@@ -148,15 +149,21 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
     LiteRtSignature sig = nullptr;
     LiteRtTensor inTensor = nullptr;
     LiteRtRankedTensorType inType{};
-    LiteRtParamIndex numOutputs = 1;
-    LiteRtGetModelSignature(model, 0, &sig);
-    LiteRtGetNumSignatureOutputs(sig, &numOutputs);
-    LiteRtGetSignatureInputTensorByIndex(sig, 0, &inTensor);
-    LiteRtGetRankedTensorType(inTensor, &inType);
+    LiteRtParamIndex numOutputs = 0;
+    if (LiteRtGetModelSignature(model, 0, &sig) != kLiteRtStatusOk || sig == nullptr ||
+        LiteRtGetNumSignatureOutputs(sig, &numOutputs) != kLiteRtStatusOk || numOutputs == 0 ||
+        LiteRtGetSignatureInputTensorByIndex(sig, 0, &inTensor) != kLiteRtStatusOk || inTensor == nullptr ||
+        LiteRtGetRankedTensorType(inTensor, &inType) != kLiteRtStatusOk) {
+        std::printf("  Failed to query model signature / input tensor type.\n");
+        LiteRtDestroyCompiledModel(cm);
+        LiteRtDestroyModel(model);
+        LiteRtDestroyEnvironment(env);
+        return false;
+    }
 
     auto printType = [](const char* name, const LiteRtRankedTensorType& t) {
         std::printf("  %s: elem=%d rank=%u [", name, t.element_type, t.layout.rank);
-        for (unsigned int i = 0; i < t.layout.rank; ++i) {
+        for (unsigned int i = 0; i < t.layout.rank && i < LITERT_TENSOR_MAX_RANK; ++i) {
             std::printf("%s%d", i ? "," : "", t.layout.dimensions[i]);
         }
         std::printf("]\n");
@@ -169,14 +176,29 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
         return 4;
     };
     auto tensorBytes = [&](const LiteRtRankedTensorType& t) -> size_t {
+        if (t.layout.rank == 0 || t.layout.rank > LITERT_TENSOR_MAX_RANK) return 0;
         size_t n = 1;
+        const size_t maxSz = std::numeric_limits<size_t>::max();
         for (unsigned int i = 0; i < t.layout.rank; ++i) {
-            n *= static_cast<size_t>(t.layout.dimensions[i] > 0 ? t.layout.dimensions[i] : 1);
+            const int32_t d = t.layout.dimensions[i];
+            if (d <= 0) return 0;
+            const auto ud = static_cast<size_t>(d);
+            if (n > maxSz / ud) return 0;
+            n *= ud;
         }
-        return n * elemBytes(t.element_type);
+        const size_t eb = elemBytes(t.element_type);
+        if (n > maxSz / eb) return 0;
+        return n * eb;
     };
 
     const size_t inBytes = tensorBytes(inType);
+    if (inBytes == 0) {
+        std::printf("  Invalid or overflowing input tensor size.\n");
+        LiteRtDestroyCompiledModel(cm);
+        LiteRtDestroyModel(model);
+        LiteRtDestroyEnvironment(env);
+        return false;
+    }
 
     LiteRtTensorBuffer inBuf = nullptr;
     st = LiteRtCreateManagedTensorBufferFromRequirements(env, &inType, inReq, &inBuf);
@@ -195,10 +217,28 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
     for (LiteRtParamIndex oi = 0; oi < numOutputs; ++oi) {
         LiteRtTensor outTensor = nullptr;
         LiteRtRankedTensorType outType{};
-        LiteRtGetSignatureOutputTensorByIndex(sig, oi, &outTensor);
-        LiteRtGetRankedTensorType(outTensor, &outType);
+        if (LiteRtGetSignatureOutputTensorByIndex(sig, oi, &outTensor) != kLiteRtStatusOk ||
+            outTensor == nullptr ||
+            LiteRtGetRankedTensorType(outTensor, &outType) != kLiteRtStatusOk) {
+            std::printf("  Failed to query output tensor %zu type.\n", oi);
+            for (auto* b : outBufs) if (b) LiteRtDestroyTensorBuffer(b);
+            LiteRtDestroyTensorBuffer(inBuf);
+            LiteRtDestroyCompiledModel(cm);
+            LiteRtDestroyModel(model);
+            LiteRtDestroyEnvironment(env);
+            return false;
+        }
         printType("Output", outType);
         const size_t outBytes = tensorBytes(outType);
+        if (outBytes == 0) {
+            std::printf("  Invalid or overflowing output tensor %zu size.\n", oi);
+            for (auto* b : outBufs) if (b) LiteRtDestroyTensorBuffer(b);
+            LiteRtDestroyTensorBuffer(inBuf);
+            LiteRtDestroyCompiledModel(cm);
+            LiteRtDestroyModel(model);
+            LiteRtDestroyEnvironment(env);
+            return false;
+        }
 
         LiteRtTensorBufferRequirements req = nullptr;
         LiteRtGetCompiledModelOutputBufferRequirements(cm, 0, oi, &req);
@@ -220,15 +260,30 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
     }
 
     void* inPtr = nullptr;
-    if (LiteRtLockTensorBuffer(inBuf, &inPtr, kLiteRtTensorBufferLockModeWrite) == kLiteRtStatusOk && inPtr != nullptr) {
-        if (inType.element_type == kLiteRtElementTypeFloat32) {
-            auto* f = static_cast<float*>(inPtr);
-            const size_t n = inBytes / sizeof(float);
-            for (size_t i = 0; i < n; ++i) f[i] = 0.5f;
-        } else {
-            std::memset(inPtr, 0, inBytes);
-        }
-        LiteRtUnlockTensorBuffer(inBuf);
+    if (LiteRtLockTensorBuffer(inBuf, &inPtr, kLiteRtTensorBufferLockModeWrite) != kLiteRtStatusOk || inPtr == nullptr) {
+        std::printf("  Failed to lock input TensorBuffer for initialization.\n");
+        for (auto* b : outBufs) if (b) LiteRtDestroyTensorBuffer(b);
+        LiteRtDestroyTensorBuffer(inBuf);
+        LiteRtDestroyCompiledModel(cm);
+        LiteRtDestroyModel(model);
+        LiteRtDestroyEnvironment(env);
+        return false;
+    }
+    if (inType.element_type == kLiteRtElementTypeFloat32) {
+        auto* f = static_cast<float*>(inPtr);
+        const size_t n = inBytes / sizeof(float);
+        for (size_t i = 0; i < n; ++i) f[i] = 0.5f;
+    } else {
+        std::memset(inPtr, 0, inBytes);
+    }
+    if (LiteRtUnlockTensorBuffer(inBuf) != kLiteRtStatusOk) {
+        std::printf("  Failed to unlock input TensorBuffer.\n");
+        for (auto* b : outBufs) if (b) LiteRtDestroyTensorBuffer(b);
+        LiteRtDestroyTensorBuffer(inBuf);
+        LiteRtDestroyCompiledModel(cm);
+        LiteRtDestroyModel(model);
+        LiteRtDestroyEnvironment(env);
+        return false;
     }
 
     for (int i = 0; i < warmup; ++i) {
@@ -258,7 +313,8 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
             float sum = 0.0f;
             for (float v : samples) sum += v;
             const float avg = sum / static_cast<float>(samples.size());
-            std::printf("  Runs              : %zu (warmup=%d)\n", samples.size(), warmup);
+            std::printf("  Runs              : %zu (warmup=%d, pure model invocation only)\n", samples.size(), warmup);
+            std::printf("  Note              : excludes preprocess, output CPU readback, and blur\n");
             std::printf("  Inference min     : %.3f ms\n", samples.front());
             std::printf("  Inference p50     : %.3f ms\n", percentile(samples, 0.50f));
             std::printf("  Inference p90     : %.3f ms\n", percentile(samples, 0.90f));
