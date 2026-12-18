@@ -12,9 +12,12 @@
 
 namespace hisn {
 
-std::size_t decodeYolo11Output(std::span<const float> outputTensor,
-                               const Yolo11Params& params,
-                               std::span<BoundingBox> outCandidates) noexcept {
+namespace {
+
+template <bool UseNeon>
+std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
+                             const Yolo11Params& params,
+                             std::span<BoundingBox> outCandidates) noexcept {
     if (outCandidates.empty() || params.numAnchors == 0 || params.numClasses == 0 ||
         params.numClasses >= 0xFFFFu || params.inputWidth == 0 || params.inputHeight == 0) {
         return 0;
@@ -45,49 +48,47 @@ std::size_t decodeYolo11Output(std::span<const float> outputTensor,
     for (std::size_t a0 = 0; a0 < anchors && written < maxOut; a0 += kBlock) {
         const std::size_t count = std::min(kBlock, anchors - a0);
 
-        // Initialize block best scores to threshold minus epsilon via direct threshold check.
         bestScore.fill(threshold);
         bestClass.fill(0xFFFFu);
 
-#if HISN_USE_NEON
-        const float32x4_t vThresh = vdupq_n_f32(threshold);
-        for (std::size_t c = 0; c < classes; ++c) {
-            const float* row = base + (4 + c) * anchors + a0;
-            // Fast 4-wide NEON scan: skip the entire 4-anchor group unless any score >= threshold.
-            std::size_t k = 0;
-            for (; k + 4 <= count; k += 4) {
-                const float32x4_t v = vld1q_f32(row + k);
-                if (vmaxvq_u32(vcgeq_f32(v, vThresh)) != 0u) {
-                    const float s0 = vgetq_lane_f32(v, 0);
-                    const float s1 = vgetq_lane_f32(v, 1);
-                    const float s2 = vgetq_lane_f32(v, 2);
-                    const float s3 = vgetq_lane_f32(v, 3);
-                    if (s0 >= bestScore[k + 0]) { bestScore[k + 0] = s0; bestClass[k + 0] = static_cast<uint16_t>(c); }
-                    if (s1 >= bestScore[k + 1]) { bestScore[k + 1] = s1; bestClass[k + 1] = static_cast<uint16_t>(c); }
-                    if (s2 >= bestScore[k + 2]) { bestScore[k + 2] = s2; bestClass[k + 2] = static_cast<uint16_t>(c); }
-                    if (s3 >= bestScore[k + 3]) { bestScore[k + 3] = s3; bestClass[k + 3] = static_cast<uint16_t>(c); }
+        if constexpr (UseNeon && HISN_USE_NEON) {
+            const float32x4_t vThresh = vdupq_n_f32(threshold);
+            for (std::size_t c = 0; c < classes; ++c) {
+                const float* row = base + (4 + c) * anchors + a0;
+                std::size_t k = 0;
+                for (; k + 4 <= count; k += 4) {
+                    const float32x4_t v = vld1q_f32(row + k);
+                    if (vmaxvq_u32(vcgeq_f32(v, vThresh)) != 0u) {
+                        const float s0 = vgetq_lane_f32(v, 0);
+                        const float s1 = vgetq_lane_f32(v, 1);
+                        const float s2 = vgetq_lane_f32(v, 2);
+                        const float s3 = vgetq_lane_f32(v, 3);
+                        if (s0 >= bestScore[k + 0]) { bestScore[k + 0] = s0; bestClass[k + 0] = static_cast<uint16_t>(c); }
+                        if (s1 >= bestScore[k + 1]) { bestScore[k + 1] = s1; bestClass[k + 1] = static_cast<uint16_t>(c); }
+                        if (s2 >= bestScore[k + 2]) { bestScore[k + 2] = s2; bestClass[k + 2] = static_cast<uint16_t>(c); }
+                        if (s3 >= bestScore[k + 3]) { bestScore[k + 3] = s3; bestClass[k + 3] = static_cast<uint16_t>(c); }
+                    }
+                }
+                for (; k < count; ++k) {
+                    const float s = row[k];
+                    if (s >= bestScore[k]) {
+                        bestScore[k] = s;
+                        bestClass[k] = static_cast<uint16_t>(c);
+                    }
                 }
             }
-            for (; k < count; ++k) {
-                const float s = row[k];
-                if (s >= bestScore[k]) {
-                    bestScore[k] = s;
-                    bestClass[k] = static_cast<uint16_t>(c);
+        } else {
+            for (std::size_t c = 0; c < classes; ++c) {
+                const float* row = base + (4 + c) * anchors + a0;
+                for (std::size_t k = 0; k < count; ++k) {
+                    const float s = row[k];
+                    if (s >= bestScore[k]) {
+                        bestScore[k] = s;
+                        bestClass[k] = static_cast<uint16_t>(c);
+                    }
                 }
             }
         }
-#else
-        for (std::size_t c = 0; c < classes; ++c) {
-            const float* row = base + (4 + c) * anchors + a0;
-            for (std::size_t k = 0; k < count; ++k) {
-                const float s = row[k];
-                if (s >= bestScore[k]) {
-                    bestScore[k] = s;
-                    bestClass[k] = static_cast<uint16_t>(c);
-                }
-            }
-        }
-#endif
 
         const float* cxRow = base + 0 * anchors + a0;
         const float* cyRow = base + 1 * anchors + a0;
@@ -128,6 +129,20 @@ std::size_t decodeYolo11Output(std::span<const float> outputTensor,
     }
 
     return written;
+}
+
+} // namespace
+
+std::size_t decodeYolo11Output(std::span<const float> outputTensor,
+                               const Yolo11Params& params,
+                               std::span<BoundingBox> outCandidates) noexcept {
+    return decodeYolo11Impl<true>(outputTensor, params, outCandidates);
+}
+
+std::size_t decodeYolo11OutputScalar(std::span<const float> outputTensor,
+                                     const Yolo11Params& params,
+                                     std::span<BoundingBox> outCandidates) noexcept {
+    return decodeYolo11Impl<false>(outputTensor, params, outCandidates);
 }
 
 } // namespace hisn
