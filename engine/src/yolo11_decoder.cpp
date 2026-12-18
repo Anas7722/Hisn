@@ -16,7 +16,7 @@ std::size_t decodeYolo11Output(std::span<const float> outputTensor,
                                const Yolo11Params& params,
                                std::span<BoundingBox> outCandidates) noexcept {
     if (outCandidates.empty() || params.numAnchors == 0 || params.numClasses == 0 ||
-        params.inputWidth == 0 || params.inputHeight == 0) {
+        params.numClasses >= 0xFFFFu || params.inputWidth == 0 || params.inputHeight == 0) {
         return 0;
     }
 

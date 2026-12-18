@@ -7,6 +7,7 @@
 
 #ifdef HISN_HAS_LITERT
 #include "hisn/litert_c_api.h"
+#include <cstdio>
 #endif
 
 namespace hisn {
@@ -290,15 +291,14 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
         void* inPtr = nullptr;
         if (LiteRtLockTensorBuffer(state->inputBuf, &inPtr, HISN_LITERT_LOCK_WRITE) != HISN_LITERT_STATUS_OK ||
             inPtr == nullptr) {
+            std::fprintf(stderr, "[Hisn] LiteRtLockTensorBuffer(WRITE) failed\n");
             return 0;
         }
         if (state->inputType.element_type == HISN_LITERT_ELEM_FLOAT32) {
             const std::size_t copyBytes = std::min(state->inputBytes, inputRgb.size() * sizeof(float));
             std::memcpy(inPtr, inputRgb.data(), copyBytes);
-        } else {
-            // Default [0..1] -> INT8 quantization fallback (scale=1/255, zero_point=-128).
-            // Real per-model quantization params attach from tensor metadata when quantized
-            // CPU upload is used instead of zero-copy GPU preprocessing.
+        } else if (state->inputType.element_type == 9 /* INT8 */) {
+            // Explicit INT8 [0..1] fallback (scale=1/255, zero_point=-128).
             constexpr int kDefaultZeroPoint = -128;
             const std::size_t count = std::min(state->inputBytes, inputRgb.size());
             auto* dst = static_cast<int8_t*>(inPtr);
@@ -307,6 +307,17 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
                 const int q = static_cast<int>(clamped * 255.0f) + kDefaultZeroPoint;
                 dst[i] = static_cast<int8_t>(q < -128 ? -128 : (q > 127 ? 127 : q));
             }
+        } else if (state->inputType.element_type == 3 /* UINT8 */) {
+            const std::size_t count = std::min(state->inputBytes, inputRgb.size());
+            auto* dst = static_cast<uint8_t*>(inPtr);
+            for (std::size_t i = 0; i < count; ++i) {
+                const float clamped = inputRgb[i] < 0.0f ? 0.0f : (inputRgb[i] > 1.0f ? 1.0f : inputRgb[i]);
+                dst[i] = static_cast<uint8_t>(clamped * 255.0f);
+            }
+        } else {
+            std::fprintf(stderr, "[Hisn] Unsupported input tensor element_type=%d\n", state->inputType.element_type);
+            LiteRtUnlockTensorBuffer(state->inputBuf);
+            return 0;
         }
         LiteRtUnlockTensorBuffer(state->inputBuf);
     }
