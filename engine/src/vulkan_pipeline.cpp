@@ -43,6 +43,7 @@ struct VulkanState {
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet level0DescSet = VK_NULL_HANDLE;
     VkDescriptorSet kawaseDescSet = VK_NULL_HANDLE;
+    VkBuffer diffStatsBuffer = VK_NULL_HANDLE;
 };
 
 void destroyShader(VkDevice device, VkShaderModule& module) noexcept {
@@ -229,7 +230,8 @@ bool submitCompute(VulkanState& s,
                    const void* pushData,
                    uint32_t pushSize,
                    uint32_t groupsX,
-                   uint32_t groupsY) noexcept {
+                   uint32_t groupsY,
+                   VkBuffer resetStatsBuffer = VK_NULL_HANDLE) noexcept {
     vkResetFences(s.device, 1, &s.submitFence);
     vkResetCommandBuffer(s.commandBuffer, 0);
 
@@ -238,6 +240,24 @@ bool submitCompute(VulkanState& s,
     beginCi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(s.commandBuffer, &beginCi) != VK_SUCCESS) {
         return false;
+    }
+
+    if (resetStatsBuffer != VK_NULL_HANDLE) {
+        // Zero DiffStats (changedPixels, totalDiffSum) before atomicAdd in shader.
+        vkCmdFillBuffer(s.commandBuffer, resetStatsBuffer, 0, sizeof(uint32_t) * 2, 0);
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = resetStatsBuffer;
+        barrier.offset = 0;
+        barrier.size = sizeof(uint32_t) * 2;
+        vkCmdPipelineBarrier(s.commandBuffer,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &barrier, 0, nullptr);
     }
 
     vkCmdBindPipeline(s.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
@@ -416,6 +436,8 @@ void VulkanPipeline::shutdown() noexcept {
 #endif
     pipelinesReady_ = false;
     shadersLoaded_ = false;
+    level0Bound_ = false;
+    kawaseBound_ = false;
     initialized_ = false;
     hasPrevFrame_ = false;
 }
@@ -445,6 +467,8 @@ bool VulkanPipeline::loadShaderModules(std::span<const uint8_t> level0Spv,
     }
 
     pipelinesReady_ = createPipelineResources(*state);
+    level0Bound_ = false;
+    kawaseBound_ = false;
     if (!pipelinesReady_) {
         destroyPipelineResources(*state);
     }
@@ -457,9 +481,129 @@ bool VulkanPipeline::loadShaderModules(std::span<const uint8_t> level0Spv,
 #endif
 }
 
+bool VulkanPipeline::bindLevel0Descriptors(uint64_t currentSampler,
+                                           uint64_t currentImageView,
+                                           uint64_t prevLuma64ImageView,
+                                           uint64_t diffStatsBuffer,
+                                           uint64_t modelInputBuffer,
+                                           uint64_t modelInputBytes) noexcept {
+#if HISN_USE_VULKAN
+    if (!pipelinesReady_ || vkState_ == nullptr ||
+        currentSampler == 0 || currentImageView == 0 ||
+        prevLuma64ImageView == 0 || diffStatsBuffer == 0 || modelInputBuffer == 0) {
+        return false;
+    }
+    auto* state = static_cast<VulkanState*>(vkState_);
+    const VkDescriptorImageInfo curInfo{
+        reinterpret_cast<VkSampler>(currentSampler),
+        reinterpret_cast<VkImageView>(currentImageView),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    const VkDescriptorImageInfo prevInfo{
+        VK_NULL_HANDLE,
+        reinterpret_cast<VkImageView>(prevLuma64ImageView),
+        VK_IMAGE_LAYOUT_GENERAL
+    };
+    const VkDescriptorBufferInfo statsInfo{
+        reinterpret_cast<VkBuffer>(diffStatsBuffer), 0, sizeof(uint32_t) * 2
+    };
+    const VkDescriptorBufferInfo inputInfo{
+        reinterpret_cast<VkBuffer>(modelInputBuffer), 0, modelInputBytes
+    };
+
+    std::array<VkWriteDescriptorSet, 4> writes{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = state->level0DescSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &curInfo;
+
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = state->level0DescSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &prevInfo;
+
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = state->level0DescSet;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[2].pBufferInfo = &statsInfo;
+
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = state->level0DescSet;
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &inputInfo;
+
+    vkUpdateDescriptorSets(state->device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    state->diffStatsBuffer = reinterpret_cast<VkBuffer>(diffStatsBuffer);
+    level0Bound_ = true;
+    return true;
+#else
+    (void)currentSampler;
+    (void)currentImageView;
+    (void)prevLuma64ImageView;
+    (void)diffStatsBuffer;
+    (void)modelInputBuffer;
+    (void)modelInputBytes;
+    return false;
+#endif
+}
+
+bool VulkanPipeline::bindKawaseDescriptors(uint64_t srcSampler,
+                                           uint64_t srcImageView,
+                                           uint64_t dstImageView) noexcept {
+#if HISN_USE_VULKAN
+    if (!pipelinesReady_ || vkState_ == nullptr ||
+        srcSampler == 0 || srcImageView == 0 || dstImageView == 0) {
+        return false;
+    }
+    auto* state = static_cast<VulkanState*>(vkState_);
+    const VkDescriptorImageInfo srcInfo{
+        reinterpret_cast<VkSampler>(srcSampler),
+        reinterpret_cast<VkImageView>(srcImageView),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    const VkDescriptorImageInfo dstInfo{
+        VK_NULL_HANDLE,
+        reinterpret_cast<VkImageView>(dstImageView),
+        VK_IMAGE_LAYOUT_GENERAL
+    };
+
+    std::array<VkWriteDescriptorSet, 2> writes{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = state->kawaseDescSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &srcInfo;
+
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = state->kawaseDescSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &dstInfo;
+
+    vkUpdateDescriptorSets(state->device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    kawaseBound_ = true;
+    return true;
+#else
+    (void)srcSampler;
+    (void)srcImageView;
+    (void)dstImageView;
+    return false;
+#endif
+}
+
 bool VulkanPipeline::dispatchLevel0(const Level0PushConstants& pc) noexcept {
 #if HISN_USE_VULKAN
-    if (!pipelinesReady_ || vkState_ == nullptr) {
+    if (!pipelinesReady_ || !level0Bound_ || vkState_ == nullptr) {
         return false;
     }
     auto* state = static_cast<VulkanState*>(vkState_);
@@ -468,7 +612,8 @@ bool VulkanPipeline::dispatchLevel0(const Level0PushConstants& pc) noexcept {
     const uint32_t gx = (dimW + 7u) / 8u;
     const uint32_t gy = (dimH + 7u) / 8u;
     return submitCompute(*state, state->level0Pipeline, state->level0PipeLayout,
-                         state->level0DescSet, &pc, sizeof(pc), gx, gy);
+                         state->level0DescSet, &pc, sizeof(pc), gx, gy,
+                         state->diffStatsBuffer);
 #else
     (void)pc;
     return false;
@@ -480,7 +625,7 @@ bool VulkanPipeline::dispatchKawasePass(bool upsample,
                                         uint32_t dstHeight,
                                         float offset) noexcept {
 #if HISN_USE_VULKAN
-    if (!pipelinesReady_ || vkState_ == nullptr || dstWidth == 0 || dstHeight == 0) {
+    if (!pipelinesReady_ || !kawaseBound_ || vkState_ == nullptr || dstWidth == 0 || dstHeight == 0) {
         return false;
     }
     auto* state = static_cast<VulkanState*>(vkState_);

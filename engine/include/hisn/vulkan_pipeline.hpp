@@ -43,14 +43,28 @@ public:
                            std::span<const uint8_t> kawaseUpSpv);
 
     // Records and submits Level 0 compute dispatch using pre-allocated command buffer & fence.
-    // Returns false if GPU pipelines or descriptor set are not initialized.
+    // Returns false if GPU pipelines or descriptor sets are not bound via vkUpdateDescriptorSets.
     bool dispatchLevel0(const Level0PushConstants& pc) noexcept;
 
     // Records and submits Dual Kawase Blur downsample or upsample pass.
+    // Returns false if GPU pipelines or descriptor sets are not bound via vkUpdateDescriptorSets.
     bool dispatchKawasePass(bool upsample,
                             uint32_t dstWidth,
                             uint32_t dstHeight,
                             float offset) noexcept;
+
+    // Binds concrete Vulkan resources via vkUpdateDescriptorSets before dispatching.
+    // Handles are passed as opaque uint64_t (VkSampler/VkImageView/VkBuffer) to keep header lightweight.
+    bool bindLevel0Descriptors(uint64_t currentSampler,
+                               uint64_t currentImageView,
+                               uint64_t prevLuma64ImageView,
+                               uint64_t diffStatsBuffer,
+                               uint64_t modelInputBuffer,
+                               uint64_t modelInputBytes) noexcept;
+
+    bool bindKawaseDescriptors(uint64_t srcSampler,
+                               uint64_t srcImageView,
+                               uint64_t dstImageView) noexcept;
 
     // Evaluates Level 0 gate from 64x64 luma snapshots (CPU fallback path for host tests).
     // Returns changed pixel ratio [0..1].
@@ -64,6 +78,8 @@ private:
     bool initialized_ = false;
     bool shadersLoaded_ = false;
     bool pipelinesReady_ = false;
+    bool level0Bound_ = false;
+    bool kawaseBound_ = false;
     uint32_t inputSize_ = 320;
     uint8_t prevLuma64_[64 * 64]{};
     bool hasPrevFrame_ = false;
