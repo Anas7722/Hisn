@@ -19,16 +19,24 @@ Tracking Issue: #37
 - **PR (`feat/phase1-vulkan-dispatch` / #43):** Completed RAII Vulkan compute descriptor set layouts, pipeline layouts, compute pipelines, pre-allocated command buffer & fence, push constants, and `dispatchLevel0()` / `dispatchKawasePass()` in `VulkanPipeline`.
 - **PR (`feat/phase1-litert-real-benchmark`):** Added minimal ABI-matched `litert_c_api.h` for `com.google.ai.edge.litert:litert:2.5.0` (`libLiteRt.so`), enabled `NNAPI` & `XNNPACK` loading/invocation + tensor shape probing, and upgraded `hisn_bench` with real `min/p50/p90/avg/max` latency measurement.
 
+- **PR (`feat/phase1-litert-gpu-opencl-bench`):** Added `tools/bench/litert_gpu_bench.cpp` using the modern **LiteRT 2.5.0 `CompiledModel` C API** with `libLiteRtClGlAccelerator.so` (`com.google.ai.edge.litert:litert-gpu:2.5.0` OpenCL accelerator).
+
 ### Measured On-Device Benchmark (Samsung Galaxy S24 Ultra — `SM-S928U1` / `SM8650` / Android 16 API 36)
-Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tflite`, `640×640`, 50 runs, 10 warmup, `libLiteRt.so` 2.5.0):
-- `Vulkan ready` : `yes`
-- `Level 0 diff (64×64, CPU)` : `0.0018 ms` (target `< 0.5ms`) ✅
-- `NMS (1024 boxes, CPU)` : `0.0454 ms` (target `< 1.0ms`) ✅
-- `YOLO11n decode [1,84,8400]` : `0.94–1.01 ms`
-- `CPU (XNNPACK, 4 threads)` : `p50 = 79.659 ms`, `p90 = 80.696 ms`, `avg = 78.975 ms` (`12.66 FPS`), load `126.92 ms`
-- `NPU (NNAPI / AICore)` : `p50 = 80.843 ms`, `p90 = 88.069 ms`, `avg = 84.633 ms` (`11.82 FPS`), load `493.48 ms`
-- **Status vs `< 12ms` target:** NOT YET MET on `640×640` with built-in `XNNPACK`/`NNAPI`. Next bottleneck to unlock `< 12ms`: bind **LiteRT GPU Delegate (`litert-gpu`)** or **Qualcomm QNN Delegate** (Hexagon NPU) and test `320×320` / `416×416` input resolution.
+Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tflite`, real tensor types: input `INT8 [1,3,640,640]`, output `FP32 [1,84,8400]`, 50 runs, 10 warmup, `LiteRT 2.5.0`):
+- **`GPU (OpenCL / Adreno 750)` (`LITERT_CL`, `408/408` nodes delegated — 100%):**
+  - `min = 9.966 ms` | **`p50 = 10.604 ms`** | **`p90 = 11.874 ms`** | **`avg = 10.813 ms` (`92.48 FPS`)** | `max = 12.500 ms` | compile `1624.00 ms` ✅
+- `CPU (XNNPACK / KleidiAI, CompiledModel)` (`406/408` nodes delegated):
+  - `min = 52.286 ms` | `p50 = 53.040 ms` | `p90 = 53.283 ms` | `avg = 53.039 ms` (`18.85 FPS`) | compile `11.83 ms`
+- `Legacy TfLiteInterpreter CPU (XNNPACK, 4 threads)` : `p50 = 79.659 ms` | `avg = 78.975 ms` (`12.66 FPS`)
+- `Legacy TfLiteInterpreter NPU (NNAPI / AICore)` : `p50 = 80.843 ms` | `avg = 84.633 ms` (`11.82 FPS`)
+- Stage micro-timings (S24 Ultra CPU):
+  - `Vulkan ready` : `yes`
+  - `Level 0 diff (64×64)` : **`0.0018 ms`** (target `< 0.5ms`) ✅
+  - `NMS (1024 boxes)` : **`0.0454 ms`** (target `< 1.0ms`) ✅
+  - `YOLO11n decode [1,84,8400]` : **`0.94 – 1.01 ms`**
+- **Combined estimate (GPU `p50` + Level 0 + decode + NMS):** **`~11.6 ms` (`< 12.0 ms` target ACHIEVED on `640×640`!)**
 
 ### Pending (Not Yet Verified — Requires Approval)
-- Binding `litert-gpu` (OpenCL/Vulkan) or Qualcomm `QNN` Delegate to reach `< 12ms` on Snapdragon 8 Gen 3.
+- Full 10-minute continuous thermal/memory leak soak test on S24 Ultra.
 - Full Gradle APK build (requires CMake 3.22.1 installed in Android SDK and `JAVA_HOME` pointing to JDK 17/21 locally).
+- End-to-end GPU-resident `AHardwareBuffer` → `Vulkan` → `LiteRT` → `Dual Kawase Blur` frame timing on real screen capture.
