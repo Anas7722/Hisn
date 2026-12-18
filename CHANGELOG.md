@@ -34,16 +34,21 @@ Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tf
   - `Level 0 diff (64×64)` : **`0.0018 ms`** (target `< 0.5ms`) ✅
   - `NMS (1024 boxes)` : **`0.0454 ms`** (target `< 1.0ms`) ✅
   - `YOLO11n decode [1,84,8400]` : **`0.94 – 1.01 ms`**
-- **Combined estimate (GPU `p50` + Level 0 + decode + NMS):** **`~11.6 ms` (`< 12.0 ms` target ACHIEVED on `640×640`!)**
-
-- **PR (`feat/phase1-compiled-model-engine`):** Integrated **LiteRT 2.5.0 `CompiledModel` (OpenCL GPU + CPU fallback)** directly into `InferenceEngine` with pre-allocated reusable `TensorBuffer`s, zero-copy input path support, and a `--soak <seconds>` memory/thermal soak test mode in `hisn_bench`.
+- **Status vs `< 12ms` end-to-end target (corrected per code review):** Pure GPU inference achieves `p50 = 10.604 ms`, while the combined estimate (`~11.6 ms`) is NOT yet an end-to-end measurement. During the 10-minute soak test (with synchronous CPU `LockTensorBuffer(READ)` + scalar decode), measured loop latency was `p50 = 24.799 ms`, `p90 = 38.898 ms`, and `preprocessMs` / `blurMs` in `engine.cpp` remain `0.0f` placeholders.
 
 ### Phase 1 — 10-Minute Soak Test (Samsung Galaxy S24 Ultra — `SM-S928U1` / Adreno 750 GPU / Android 16 API 36)
-- Duration: **`600 s`** continuous `GPU (OpenCL)` inference + `YOLO11n [1,84,8400]` decode + `NMS`
-- Frames processed: **`21,944`** (zero crashes)
-- `VmRSS` memory: start `131,644 KB` → `t=360s..540s: 51,640 KB` → end `51,676 KB` (**flat, zero leak across 21,944 frames**)
+- Duration: **`600 s`** continuous `GPU (OpenCL)` inference + `YOLO11n [1,84,8400]` decode + `NMS` (`21,944` frames, zero crashes)
+- `VmRSS` memory: start `131,644 KB` → `t=360s..540s: 51,640 KB` → end `51,676 KB` (flat, zero leak)
 - Battery temperature (while USB-charging): `33.7 °C` → `38.7 °C` (`+5.0 °C`, no thermal shutdown)
-- Soak loop latency (`LiteRtRunCompiledModel` + synchronous `LockTensorBuffer(READ)` + scalar CPU decode): `p50 = 24.799 ms`, `p90 = 38.898 ms` (vs. **`p50 = 10.604 ms` / `92.48 FPS`** for pure GPU inference in `litert_gpu_bench` — proving the next optimization opportunity is GPU/NEON output thresholding).
+- Measured loop latency: `p50 = 24.799 ms`, `p90 = 38.898 ms`
 
-### Phase 1 Status
-- **COMPLETE** (Issue #37 ready to close). Full Gradle APK build remains a local environment step (CMake 3.22.1 + JDK 17/21 in `JAVA_HOME`).
+### Post-Review Fixes (PRs #47–#50)
+- **PR #47:** Added `bindLevel0Descriptors()` / `bindKawaseDescriptors()` calling `vkUpdateDescriptorSets`, guarded dispatches against unbound descriptor sets, and zeroed `DiffStats` via `vkCmdFillBuffer` + barrier before each Level 0 dispatch.
+- **PR #48:** Validated `rank <= HISN_LITERT_MAX_RANK`, checked `size_t` overflow and non-positive dimensions in `tensorByteSize()`, returned `0` immediately on `LiteRtLockTensorBuffer(WRITE)` failure, and clamped input before INT8 fallback conversion.
+- **PR #49:** Deterministically initialized non-FP32 (INT8/UINT8) input buffers in `litert_gpu_bench.cpp`, failed with non-zero exit on missing `SHA256SUMS` entry in `fetch_yolo11n_model.ps1`, and added `-Revision` pinning.
+- **PR #50:** Synchronized `HisnNative.handle` lifecycle via `synchronized(lock)` and added `-DHISN_HAS_LITERT=1` + `litert_gpu_bench.cpp` compile checks to Android CI.
+
+### Still Open (Not Yet Verified)
+- Wiring `libLiteRt.so` & `HISN_WITH_LITERT=ON` into the Gradle APK build (requires CMake 3.22.1 + JDK 17/21 locally).
+- End-to-end GPU-resident `AHardwareBuffer → Vulkan → LiteRT → Dual Kawase Blur` frame timing `< 12 ms` (measured, not estimated).
+- Note: Commit `ea5351d` (`chore: clear repository to rebuild from scratch`) was pushed directly to `main` prior to PRs #38–#50.
