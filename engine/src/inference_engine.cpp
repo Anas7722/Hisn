@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 
 #ifdef HISN_HAS_LITERT
 #include "hisn/litert_c_api.h"
@@ -38,11 +39,27 @@ std::size_t elementByteSize(int elemType) noexcept {
 }
 
 std::size_t tensorByteSize(const LiteRtRankedTensorType& t) noexcept {
-    std::size_t count = 1;
-    for (unsigned int i = 0; i < t.layout.rank; ++i) {
-        count *= static_cast<std::size_t>(t.layout.dimensions[i] > 0 ? t.layout.dimensions[i] : 1);
+    if (t.layout.rank == 0 || t.layout.rank > HISN_LITERT_MAX_RANK) {
+        return 0;
     }
-    return count * elementByteSize(t.element_type);
+    std::size_t count = 1;
+    const std::size_t maxSize = std::numeric_limits<std::size_t>::max();
+    for (unsigned int i = 0; i < t.layout.rank; ++i) {
+        const int32_t dim = t.layout.dimensions[i];
+        if (dim <= 0) {
+            return 0;
+        }
+        const auto udim = static_cast<std::size_t>(dim);
+        if (count > maxSize / udim) {
+            return 0; // overflow
+        }
+        count *= udim;
+    }
+    const std::size_t elemSize = elementByteSize(t.element_type);
+    if (count > maxSize / elemSize) {
+        return 0; // overflow
+    }
+    return count * elemSize;
 }
 
 void destroyLiteRt(void*& handle) noexcept {
@@ -193,6 +210,10 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
 
     state->inputBytes = tensorByteSize(state->inputType);
     state->outputBytes = tensorByteSize(state->outputType);
+    if (state->inputBytes == 0 || state->outputBytes == 0) {
+        destroyLiteRt(raw);
+        return false;
+    }
 
     if (state->inputType.layout.rank == 4) {
         const int32_t d1 = state->inputType.layout.dimensions[1];
@@ -267,21 +288,27 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
     // Pass an empty span for the zero-copy GPU-resident buffer path.
     if (!inputRgb.empty()) {
         void* inPtr = nullptr;
-        if (LiteRtLockTensorBuffer(state->inputBuf, &inPtr, HISN_LITERT_LOCK_WRITE) == HISN_LITERT_STATUS_OK &&
-            inPtr != nullptr) {
-            if (state->inputType.element_type == HISN_LITERT_ELEM_FLOAT32) {
-                const std::size_t copyBytes = std::min(state->inputBytes, inputRgb.size() * sizeof(float));
-                std::memcpy(inPtr, inputRgb.data(), copyBytes);
-            } else {
-                const std::size_t count = std::min(state->inputBytes, inputRgb.size());
-                auto* dst = static_cast<int8_t*>(inPtr);
-                for (std::size_t i = 0; i < count; ++i) {
-                    const int q = static_cast<int>(inputRgb[i] * 255.0f) - 128;
-                    dst[i] = static_cast<int8_t>(q < -128 ? -128 : (q > 127 ? 127 : q));
-                }
-            }
-            LiteRtUnlockTensorBuffer(state->inputBuf);
+        if (LiteRtLockTensorBuffer(state->inputBuf, &inPtr, HISN_LITERT_LOCK_WRITE) != HISN_LITERT_STATUS_OK ||
+            inPtr == nullptr) {
+            return 0;
         }
+        if (state->inputType.element_type == HISN_LITERT_ELEM_FLOAT32) {
+            const std::size_t copyBytes = std::min(state->inputBytes, inputRgb.size() * sizeof(float));
+            std::memcpy(inPtr, inputRgb.data(), copyBytes);
+        } else {
+            // Default [0..1] -> INT8 quantization fallback (scale=1/255, zero_point=-128).
+            // Real per-model quantization params attach from tensor metadata when quantized
+            // CPU upload is used instead of zero-copy GPU preprocessing.
+            constexpr int kDefaultZeroPoint = -128;
+            const std::size_t count = std::min(state->inputBytes, inputRgb.size());
+            auto* dst = static_cast<int8_t*>(inPtr);
+            for (std::size_t i = 0; i < count; ++i) {
+                const float clamped = inputRgb[i] < 0.0f ? 0.0f : (inputRgb[i] > 1.0f ? 1.0f : inputRgb[i]);
+                const int q = static_cast<int>(clamped * 255.0f) + kDefaultZeroPoint;
+                dst[i] = static_cast<int8_t>(q < -128 ? -128 : (q > 127 ? 127 : q));
+            }
+        }
+        LiteRtUnlockTensorBuffer(state->inputBuf);
     }
 
     if (LiteRtRunCompiledModel(state->compiledModel, 0, 1, &state->inputBuf, 1, &state->outputBuf) !=
