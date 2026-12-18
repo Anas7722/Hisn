@@ -6,23 +6,28 @@ package com.hisn.app
  */
 class HisnNative(inputSize: Int = 320) : AutoCloseable {
 
+    private val lock = Any()
     private var handle: Long = nativeCreate(inputSize)
 
-    fun initialize(modelPath: String): Boolean {
+    fun initialize(modelPath: String): Boolean = synchronized(lock) {
         if (handle == 0L) return false
-        return nativeInit(handle, modelPath)
+        nativeInit(handle, modelPath)
     }
 
-    fun activeBackend(): String {
+    fun activeBackend(): String = synchronized(lock) {
         if (handle == 0L) return "Destroyed"
-        return nativeActiveBackend(handle)
+        nativeActiveBackend(handle)
     }
 
-    fun isVulkanReady(): Boolean = handle != 0L && nativeIsVulkanReady(handle)
+    fun isVulkanReady(): Boolean = synchronized(lock) {
+        handle != 0L && nativeIsVulkanReady(handle)
+    }
 
-    fun isModelLoaded(): Boolean = handle != 0L && nativeIsModelLoaded(handle)
+    fun isModelLoaded(): Boolean = synchronized(lock) {
+        handle != 0L && nativeIsModelLoaded(handle)
+    }
 
-    override fun close() {
+    override fun close() = synchronized(lock) {
         if (handle != 0L) {
             nativeDestroy(handle)
             handle = 0L
