@@ -7,6 +7,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D uCurrentFrame;
 layout(set = 0, binding = 1, rgba8) uniform image2D uPrevLuma64;
 
+// Caller must zero DiffStats (8 bytes) before each dispatch via vkCmdFillBuffer + barrier
+// so atomicAdd counters never accumulate across frames.
 layout(set = 0, binding = 2, std430) buffer DiffStats {
     uint changedPixels;
     uint totalDiffSum;
