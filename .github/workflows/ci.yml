@@ -86,6 +86,7 @@ jobs:
             mkdir -p build/arm64-v8a build/host
             "$CLANG" -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
               -I engine/include \
+              engine/src/image_hash_cache.cpp \
               engine/src/nms.cpp \
               engine/src/yolo11_decoder.cpp \
               engine/src/inference_engine.cpp \
@@ -99,6 +100,7 @@ jobs:
             if [[ "${{ runner.os }}" == "Windows" ]]; then
               g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
                 -I engine/include \
+                engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
@@ -110,6 +112,7 @@ jobs:
             else
               g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
                 -I engine/include \
+                engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
@@ -121,6 +124,7 @@ jobs:
 
               g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
                 -I engine/include \
+                engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
@@ -138,6 +142,7 @@ jobs:
             mkdir -p build/arm64-v8a
             "$CLANG" -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti -fPIC -shared \
               -I engine/include \
+              engine/src/image_hash_cache.cpp \
               engine/src/nms.cpp \
               engine/src/yolo11_decoder.cpp \
               engine/src/inference_engine.cpp \

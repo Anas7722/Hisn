@@ -1,4 +1,5 @@
 #include "hisn/engine.hpp"
+#include "hisn/image_hash_cache.hpp"
 #include "hisn/nms.hpp"
 #include "hisn/yolo11_decoder.hpp"
 
@@ -126,6 +127,86 @@ void testLevel0Gate() {
     expect(t.skippedByGate, "Level 0 skips frame unconditionally in reading mode");
 }
 
+void testImageHashCache() {
+    std::array<uint8_t, 9 * 8> flat{};
+    flat.fill(128);
+    expect(hisn::computeDHash64(flat) == 0ULL, "dHash of constant image is 0");
+
+    std::array<uint8_t, 9 * 8> undersized{};
+    expect(hisn::computeDHash64(std::span<const uint8_t>{undersized.data(), 10}) == 0ULL,
+           "dHash rejects undersized luma buffer");
+
+    std::array<uint8_t, 9 * 8> decreasing{};
+    for (std::size_t y = 0; y < 8; ++y) {
+        for (std::size_t x = 0; x < 9; ++x) {
+            decreasing[y * 9 + x] = static_cast<uint8_t>(255 - x * 20);
+        }
+    }
+    const uint64_t decHash = hisn::computeDHash64(decreasing);
+    expect(decHash == ~uint64_t{0}, "dHash of strictly decreasing rows sets all 64 bits");
+
+    // RGBA sampling check (18x16 solid decreasing horizontal gradient).
+    constexpr uint32_t kW = 18;
+    constexpr uint32_t kH = 16;
+    std::vector<uint8_t> rgba(kW * kH * 4, 255);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const uint8_t v = static_cast<uint8_t>(255 - x * 10);
+            const std::size_t idx = (y * kW + x) * 4;
+            rgba[idx + 0] = v;
+            rgba[idx + 1] = v;
+            rgba[idx + 2] = v;
+            rgba[idx + 3] = 255;
+        }
+    }
+    expect(hisn::computeDHash64FromRgba(rgba, kW, kH, kW * 4) == decHash,
+           "dHash from RGBA matches 9x8 decreasing luma hash");
+    expect(hisn::computeDHash64FromRgba(rgba, kW, kH, 4) == 0ULL,
+           "dHash from RGBA rejects invalid stride");
+
+    expect(hisn::hammingDistance64(0b1010ULL, 0b0110ULL) == 2,
+           "hammingDistance64 counts differing bits accurately");
+
+    // Cache behavior: exact hit, near-duplicate hit, miss beyond threshold, LRU eviction.
+    hisn::ImageHashCache cache(/*capacity=*/2, /*maxHammingDistance=*/4);
+    const uint64_t h1 = 0x1111'1111'1111'1111ULL;
+    const uint64_t h2 = 0xAAAA'AAAA'AAAA'AAAAULL;
+    const uint64_t h3 = 0xFFFF'0000'FFFF'0000ULL;
+
+    expect(!cache.lookup(h1).hit, "Cache initially misses");
+    cache.insert(h1, true);
+    const auto exactHit = cache.lookup(h1);
+    expect(exactHit.hit && exactHit.safe && exactHit.hammingDistance == 0,
+           "Cache returns exact hit verdict");
+
+    const uint64_t h1Near = h1 ^ 0b111ULL; // Hamming distance 3 <= 4
+    const auto nearHit = cache.lookup(h1Near);
+    expect(nearHit.hit && nearHit.safe && nearHit.hammingDistance == 3,
+           "Cache returns near-duplicate hit within Hamming threshold");
+
+    const uint64_t h1Far = h1 ^ 0b111111ULL; // Hamming distance 6 > 4
+    expect(!cache.lookup(h1Far).hit,
+           "Cache misses hash beyond Hamming threshold");
+
+    // Insert h2 (cache: [h1, h2]), touch h1 so h2 becomes LRU, insert h3 -> evicts h2.
+    cache.insert(h2, false);
+    expect(cache.lookup(h1).hit, "Touch h1 to promote to MRU");
+    cache.insert(h3, false);
+    expect(cache.lookup(h1).hit, "h1 stays after eviction of LRU entry");
+    expect(!cache.lookup(h2).hit, "h2 (LRU) evicted when inserting h3");
+    const auto h3Hit = cache.lookup(h3);
+    expect(h3Hit.hit && !h3Hit.safe, "h3 present with unsafe verdict");
+
+    const auto stats = cache.stats();
+    expect(stats.size == 2 && stats.capacity == 2 && stats.hits == 5 && stats.misses == 3,
+           "Cache stats track hits, misses, size, and capacity");
+
+    cache.clear();
+    const auto cleared = cache.stats();
+    expect(cleared.size == 0 && cleared.hits == 0 && cleared.misses == 0,
+           "Cache clear resets entries and counters");
+}
+
 } // namespace
 
 int main() {
@@ -133,6 +214,7 @@ int main() {
     testNeonScalarEquivalence();
     testNmsBehavior();
     testLevel0Gate();
+    testImageHashCache();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

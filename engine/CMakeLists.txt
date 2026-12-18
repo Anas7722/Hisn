@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(hisn_engine SHARED
+    src/image_hash_cache.cpp
     src/nms.cpp
     src/yolo11_decoder.cpp
     src/inference_engine.cpp
