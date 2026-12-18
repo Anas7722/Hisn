@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -23,15 +24,31 @@ float percentile(std::vector<float>& sorted, float p) {
     return sorted[idx];
 }
 
+long readVmRssKb() {
+    FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    long rss = -1;
+    while (std::fgets(line, sizeof(line), f)) {
+        if (std::strncmp(line, "VmRSS:", 6) == 0) {
+            std::sscanf(line + 6, "%ld", &rss);
+            break;
+        }
+    }
+    std::fclose(f);
+    return rss;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     // Usage:
     //   hisn_bench [iterations]
-    //   hisn_bench [iterations] [modelPath] [cpu|nnapi]
+    //   hisn_bench [iterations] [modelPath] [auto|gpu|cpu] [soakSeconds]
     const int iterations = (argc > 1) ? std::max(1, std::atoi(argv[1])) : 100;
     const std::string modelPath = (argc > 2) ? argv[2] : "";
     const std::string forcedBackend = (argc > 3) ? argv[3] : "auto";
+    const int soakSeconds = (argc > 4) ? std::max(0, std::atoi(argv[4])) : 0;
 
     hisn::EngineConfig config{};
     config.inputSize = modelPath.empty() ? 320u : 640u;
@@ -44,11 +61,11 @@ int main(int argc, char** argv) {
         policy.allowNpuNnapi = false;
         policy.allowGpuDelegate = false;
         policy.allowCpuXnnpack = true;
-    } else if (forcedBackend == "nnapi") {
+    } else if (forcedBackend == "gpu") {
         policy.allowNpuQnn = false;
         policy.allowNpuNeuroPilot = false;
-        policy.allowNpuNnapi = true;
-        policy.allowGpuDelegate = false;
+        policy.allowNpuNnapi = false;
+        policy.allowGpuDelegate = true;
         policy.allowCpuXnnpack = false;
     }
 
@@ -96,10 +113,14 @@ int main(int argc, char** argv) {
 
     // If a real model is loaded, run real warmup + latency measurement!
     if (modelLoaded) {
+        // Upload input once before GPU-resident loop (mirrors zero-copy Vulkan -> LiteRT path).
+        engine.processFrame(changedFrame, dummyRgb, outBoxes, timings);
+        const std::span<const float> zeroCopyInput{};
+
         constexpr int kWarmup = 10;
         for (int i = 0; i < kWarmup; ++i) {
             const auto& frame = (i % 2 == 0) ? staticFrame : changedFrame;
-            engine.processFrame(frame, dummyRgb, outBoxes, timings);
+            engine.processFrame(frame, zeroCopyInput, outBoxes, timings);
         }
 
         std::vector<float> inferMsSamples;
@@ -110,7 +131,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < iterations; ++i) {
             // Alternate frames so Level 0 gate never skips the measured inference runs.
             const auto& frame = (i % 2 == 0) ? staticFrame : changedFrame;
-            engine.processFrame(frame, dummyRgb, outBoxes, timings);
+            engine.processFrame(frame, zeroCopyInput, outBoxes, timings);
             inferMsSamples.push_back(timings.inferenceMs);
             totalMsSamples.push_back(timings.totalMs);
         }
@@ -133,6 +154,50 @@ int main(int argc, char** argv) {
         std::printf("  Inference avg  : %.3f ms (%.2f FPS)\n", avgInfer, fps);
         std::printf("  Inference max  : %.3f ms\n", inferMsSamples.back());
         std::printf("  Total p50      : %.3f ms (target < 12.000 ms)\n", percentile(totalMsSamples, 0.50f));
+    }
+
+    if (modelLoaded && soakSeconds > 0) {
+        std::printf("\nSoak test (%d seconds continuous %s inference + decode + NMS):\n",
+                    soakSeconds, hisn::toString(engine.activeBackend()));
+        const long rssStartKb = readVmRssKb();
+        const auto tSoakStart = std::chrono::steady_clock::now();
+        auto tLastReport = tSoakStart;
+        std::size_t frameCount = 0;
+        std::vector<float> soakTotals;
+        soakTotals.reserve(60000);
+
+        while (true) {
+            const auto& frame = (frameCount % 2 == 0) ? staticFrame : changedFrame;
+            engine.processFrame(frame, std::span<const float>{}, outBoxes, timings);
+            soakTotals.push_back(timings.totalMs);
+            ++frameCount;
+
+            const auto now = std::chrono::steady_clock::now();
+            const double elapsedSec = std::chrono::duration<double>(now - tSoakStart).count();
+            if (std::chrono::duration<double>(now - tLastReport).count() >= 60.0 ||
+                elapsedSec >= static_cast<double>(soakSeconds)) {
+                const long rssNowKb = readVmRssKb();
+                std::printf("  [t=%.0fs] frames=%zu VmRSS=%ld KB (delta=%+ld KB) lastTotal=%.3f ms\n",
+                            elapsedSec, frameCount, rssNowKb,
+                            (rssNowKb >= 0 && rssStartKb >= 0) ? (rssNowKb - rssStartKb) : 0,
+                            timings.totalMs);
+                std::fflush(stdout);
+                tLastReport = now;
+            }
+            if (elapsedSec >= static_cast<double>(soakSeconds)) {
+                break;
+            }
+        }
+
+        const long rssEndKb = readVmRssKb();
+        std::sort(soakTotals.begin(), soakTotals.end());
+        std::printf("  Soak summary: frames=%zu, p50=%.3f ms, p90=%.3f ms, RSS start=%ld KB, end=%ld KB, drift=%+ld KB\n",
+                    frameCount,
+                    percentile(soakTotals, 0.50f),
+                    percentile(soakTotals, 0.90f),
+                    rssStartKb,
+                    rssEndKb,
+                    (rssEndKb >= 0 && rssStartKb >= 0) ? (rssEndKb - rssStartKb) : 0);
     }
 
     // Benchmark NMS with overlapping candidates
