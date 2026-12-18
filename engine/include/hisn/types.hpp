@@ -1,7 +1,8 @@
 #pragma once
 
-#include <cstdint>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace hisn {
 
@@ -62,7 +63,7 @@ struct EngineConfig {
     float iouThreshold = 0.50f;
     uint32_t maxBoxes = 64;
     bool readingMode = false;
-    std::array<bool, static_cast<size_t>(ClassId::Count)> enabledClasses{
+    std::array<bool, static_cast<std::size_t>(ClassId::Count)> enabledClasses{
         true, true, true, true, true, true
     };
 };
