@@ -1,3 +1,6 @@
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipFile
 
 plugins {
@@ -37,16 +40,27 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
 }
 
-fun extractSo(aarFile: java.io.File, entryName: String, outFile: java.io.File) {
+fun extractSo(aarFile: File, entryName: String, outFile: File) {
     outFile.parentFile.mkdirs()
+    val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
     ZipFile(aarFile).use { zip ->
         val entry = zip.getEntry(entryName)
             ?: error("Missing $entryName inside ${aarFile.name}")
         zip.getInputStream(entry).use { input ->
-            outFile.outputStream().use { output ->
+            tmpFile.outputStream().use { output ->
                 input.copyTo(output)
             }
         }
+    }
+    try {
+        Files.move(
+            tmpFile.toPath(),
+            outFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE
+        )
+    } catch (_: Exception) {
+        Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
