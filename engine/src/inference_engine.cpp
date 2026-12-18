@@ -5,7 +5,8 @@
 #include <cstring>
 
 #ifdef HISN_HAS_LITERT
-#include "tensorflow/lite/c/c_api.h"
+#include "hisn/litert_c_api.h"
+#include <cstdio>
 #endif
 
 namespace hisn {
@@ -124,15 +125,18 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
     state->options = TfLiteInterpreterOptionsCreate();
     TfLiteInterpreterOptionsSetNumThreads(state->options, 4);
 
-    // Delegate binding attaches here per backend (QNN, NeuroPilot, NNAPI, GPU, XNNPACK).
-    // Note: Arm/yolo11n-int8-litert-vivo-x300 uses XNNPACK + KleidiAI on CPU by default.
+    // Delegate binding: QNN/NeuroPilot/GPU attach via external delegate packages.
+    // Built-in libLiteRt.so provides NNAPI and XNNPACK/KleidiAI CPU acceleration.
     if (backend == InferenceBackend::NpuQnn ||
         backend == InferenceBackend::NpuNeuroPilot ||
-        backend == InferenceBackend::NpuNnapi ||
         backend == InferenceBackend::GpuDelegate) {
         void* raw = state;
         destroyLiteRt(raw);
         return false;
+    }
+
+    if (backend == InferenceBackend::NpuNnapi) {
+        TfLiteInterpreterOptionsSetUseNNAPI(state->options, true);
     }
 
     state->interpreter = TfLiteInterpreterCreate(state->model, state->options);
@@ -141,6 +145,19 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
         void* raw = state;
         destroyLiteRt(raw);
         return false;
+    }
+
+    // Update effective input size from tensor shape if available ([1,3,H,W] or [1,H,W,3]).
+    const TfLiteTensor* input = TfLiteInterpreterGetInputTensor(state->interpreter, 0);
+    if (input != nullptr && TfLiteTensorNumDims(input) == 4) {
+        const int32_t d1 = TfLiteTensorDim(input, 1);
+        const int32_t d2 = TfLiteTensorDim(input, 2);
+        const int32_t d3 = TfLiteTensorDim(input, 3);
+        if (d1 == 3 && d2 > 0 && d3 > 0) {
+            inputSize_ = static_cast<uint32_t>(d2);
+        } else if (d3 == 3 && d1 > 0 && d2 > 0) {
+            inputSize_ = static_cast<uint32_t>(d1);
+        }
     }
 
     nativeHandle_ = state;

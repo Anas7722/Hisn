@@ -10,25 +10,69 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
+namespace {
+
+float percentile(std::vector<float>& sorted, float p) {
+    if (sorted.empty()) return 0.0f;
+    const std::size_t idx = std::min(
+        sorted.size() - 1,
+        static_cast<std::size_t>(std::floor(p * static_cast<float>(sorted.size() - 1))));
+    return sorted[idx];
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    // Usage:
+    //   hisn_bench [iterations]
+    //   hisn_bench [iterations] [modelPath] [cpu|nnapi]
     const int iterations = (argc > 1) ? std::max(1, std::atoi(argv[1])) : 100;
+    const std::string modelPath = (argc > 2) ? argv[2] : "";
+    const std::string forcedBackend = (argc > 3) ? argv[3] : "auto";
 
     hisn::EngineConfig config{};
-    config.inputSize = 320;
+    config.inputSize = modelPath.empty() ? 320u : 640u;
     hisn::HisnEngine engine(config);
 
-    const bool modelLoaded = engine.initialize("");
+    hisn::FallbackPolicy policy{};
+    if (forcedBackend == "cpu") {
+        policy.allowNpuQnn = false;
+        policy.allowNpuNeuroPilot = false;
+        policy.allowNpuNnapi = false;
+        policy.allowGpuDelegate = false;
+        policy.allowCpuXnnpack = true;
+    } else if (forcedBackend == "nnapi") {
+        policy.allowNpuQnn = false;
+        policy.allowNpuNeuroPilot = false;
+        policy.allowNpuNnapi = true;
+        policy.allowGpuDelegate = false;
+        policy.allowCpuXnnpack = false;
+    }
+
+    const auto tLoad0 = std::chrono::steady_clock::now();
+    const bool modelLoaded = engine.initialize(modelPath, policy);
+    const auto tLoad1 = std::chrono::steady_clock::now();
+    const float loadMs = std::chrono::duration<float, std::milli>(tLoad1 - tLoad0).count();
+
     std::printf("Hisn Phase 1 Benchmark\n");
     std::printf("  Active backend : %s\n", hisn::toString(engine.activeBackend()));
     std::printf("  LiteRT runtime : %s\n", hisn::InferenceEngine::hasLiteRtRuntime() ? "linked" : "not linked yet");
-    std::printf("  Model loaded   : %s\n", modelLoaded ? "yes" : "no (stub - waiting for INT8 .tflite)");
+    std::printf("  Model loaded   : %s", modelLoaded ? "yes" : "no");
+    if (modelLoaded) {
+        std::printf(" (load=%.2f ms, path=%s)\n", loadMs, modelPath.c_str());
+    } else if (!modelPath.empty()) {
+        std::printf(" (failed to load %s)\n", modelPath.c_str());
+    } else {
+        std::printf(" (stub - waiting for INT8 .tflite)\n");
+    }
     std::printf("  Vulkan ready   : %s\n", engine.isVulkanReady() ? "yes" : "no");
 
     std::vector<uint8_t> staticFrame(64 * 64, 128);
     std::vector<uint8_t> changedFrame(64 * 64, 220);
-    std::vector<float> dummyRgb(config.inputSize * config.inputSize * 3, 0.5f);
+    std::vector<float> dummyRgb(static_cast<std::size_t>(config.inputSize) * config.inputSize * 3, 0.5f);
     std::array<hisn::BoundingBox, 64> outBoxes{};
     hisn::FrameTimings timings{};
 
@@ -48,6 +92,47 @@ int main(int argc, char** argv) {
         const auto& frame = (i % 2 == 0) ? staticFrame : changedFrame;
         engine.processFrame(frame, dummyRgb, outBoxes, timings);
         sumDiffMs += timings.level0DiffMs;
+    }
+
+    // If a real model is loaded, run real warmup + latency measurement!
+    if (modelLoaded) {
+        constexpr int kWarmup = 10;
+        for (int i = 0; i < kWarmup; ++i) {
+            const auto& frame = (i % 2 == 0) ? staticFrame : changedFrame;
+            engine.processFrame(frame, dummyRgb, outBoxes, timings);
+        }
+
+        std::vector<float> inferMsSamples;
+        std::vector<float> totalMsSamples;
+        inferMsSamples.reserve(static_cast<std::size_t>(iterations));
+        totalMsSamples.reserve(static_cast<std::size_t>(iterations));
+
+        for (int i = 0; i < iterations; ++i) {
+            // Alternate frames so Level 0 gate never skips the measured inference runs.
+            const auto& frame = (i % 2 == 0) ? staticFrame : changedFrame;
+            engine.processFrame(frame, dummyRgb, outBoxes, timings);
+            inferMsSamples.push_back(timings.inferenceMs);
+            totalMsSamples.push_back(timings.totalMs);
+        }
+
+        std::sort(inferMsSamples.begin(), inferMsSamples.end());
+        std::sort(totalMsSamples.begin(), totalMsSamples.end());
+
+        float sumInfer = 0.0f;
+        for (float v : inferMsSamples) sumInfer += v;
+        const float avgInfer = sumInfer / static_cast<float>(inferMsSamples.size());
+        const float p50Infer = percentile(inferMsSamples, 0.50f);
+        const float p90Infer = percentile(inferMsSamples, 0.90f);
+        const float fps = avgInfer > 0.0f ? (1000.0f / avgInfer) : 0.0f;
+
+        std::printf("\nReal LiteRT model benchmark (%d runs, %d warmup, %ux%u):\n",
+                    iterations, kWarmup, config.inputSize, config.inputSize);
+        std::printf("  Inference min  : %.3f ms\n", inferMsSamples.front());
+        std::printf("  Inference p50  : %.3f ms\n", p50Infer);
+        std::printf("  Inference p90  : %.3f ms\n", p90Infer);
+        std::printf("  Inference avg  : %.3f ms (%.2f FPS)\n", avgInfer, fps);
+        std::printf("  Inference max  : %.3f ms\n", inferMsSamples.back());
+        std::printf("  Total p50      : %.3f ms (target < 12.000 ms)\n", percentile(totalMsSamples, 0.50f));
     }
 
     // Benchmark NMS with overlapping candidates
