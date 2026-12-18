@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hisn/image_hash_cache.hpp"
 #include "hisn/inference_engine.hpp"
 #include "hisn/nms.hpp"
 #include "hisn/types.hpp"
@@ -39,12 +40,15 @@ public:
     bool isModelLoaded() const noexcept { return inference_.isLoaded(); }
     bool isVulkanReady() const noexcept { return vulkan_.isReady(); }
     VulkanPipeline& vulkan() noexcept { return vulkan_; }
+    ImageHashCache& hashCache() noexcept { return hashCache_; }
+    const ImageHashCache& hashCache() const noexcept { return hashCache_; }
 
 private:
     EngineConfig config_;
     VulkanPipeline vulkan_;
     InferenceEngine inference_;
     NonMaxSuppression nms_;
+    ImageHashCache hashCache_;
     std::vector<BoundingBox> rawCandidates_;
     std::vector<BoundingBox> filteredCandidates_;
 };
