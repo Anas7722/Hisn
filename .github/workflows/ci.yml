@@ -1,0 +1,135 @@
+name: Hisn CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify foundational docs exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in README.md AGENTS.md PRD.md ARCHITECTURE.md ROADMAP.md PARITY.md CHANGELOG.md docs/adr/README.md; do
+            test -f "$f" || { echo "Missing required doc: $f"; exit 1; }
+          done
+          echo "All foundational docs present."
+
+      - name: Setup Android NDK 27 (when native sources exist)
+        id: ndk
+        shell: bash
+        run: |
+          if [ -d "engine" ]; then
+            echo "has_engine=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_engine=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install NDK 27.0.12077973
+        if: steps.ndk.outputs.has_engine == 'true'
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27
+          add-to-path: false
+
+      - name: Compile Vulkan GLSL shaders to SPIR-V
+        if: steps.ndk.outputs.has_engine == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            GLSLC="$NDK/shader-tools/windows-x86_64/glslc.exe"
+          else
+            GLSLC="$NDK/shader-tools/linux-x86_64/glslc"
+          fi
+          shopt -s nullglob
+          SHADERS=(engine/shaders/*.comp)
+          if [ ${#SHADERS[@]} -gt 0 ]; then
+            mkdir -p build/spv
+            for s in "${SHADERS[@]}"; do
+              name=$(basename "$s")
+              echo "Compiling $s -> build/spv/$name.spv"
+              "$GLSLC" --target-env=vulkan1.1 -O "$s" -o "build/spv/$name.spv"
+            done
+          else
+            echo "No shaders yet; skipping."
+          fi
+
+      - name: Cross-compile C++20 engine & run host tests
+        if: steps.ndk.outputs.has_engine == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            CLANG="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android34-clang++.cmd"
+          else
+            CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
+          fi
+
+          if [ -f "tools/bench/bench_main.cpp" ] && [ -f "engine/src/engine.cpp" ]; then
+            mkdir -p build/arm64-v8a build/host
+            "$CLANG" -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
+              -I engine/include \
+              engine/src/nms.cpp \
+              engine/src/inference_engine.cpp \
+              engine/src/vulkan_pipeline.cpp \
+              engine/src/engine.cpp \
+              tools/bench/bench_main.cpp \
+              -lvulkan -llog \
+              -o build/arm64-v8a/hisn_bench
+
+            # Build and execute host unit/benchmark checks (CPU Level 0 gate + NMS)
+            if [[ "${{ runner.os }}" == "Windows" ]]; then
+              g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
+                -I engine/include \
+                engine/src/nms.cpp \
+                engine/src/inference_engine.cpp \
+                engine/src/vulkan_pipeline.cpp \
+                engine/src/engine.cpp \
+                tools/bench/bench_main.cpp \
+                -o build/host/hisn_bench.exe
+              ./build/host/hisn_bench.exe 50
+            else
+              g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti \
+                -I engine/include \
+                engine/src/nms.cpp \
+                engine/src/inference_engine.cpp \
+                engine/src/vulkan_pipeline.cpp \
+                engine/src/engine.cpp \
+                tools/bench/bench_main.cpp \
+                -o build/host/hisn_bench
+              ./build/host/hisn_bench 50
+            fi
+          else
+            echo "Engine sources not added yet; skipping."
+          fi
+
+          if [ -f "engine/src/hisn_jni.cpp" ]; then
+            mkdir -p build/arm64-v8a
+            "$CLANG" -std=c++20 -O2 -Wall -Wextra -Wpedantic -fno-rtti -fPIC -shared \
+              -I engine/include \
+              engine/src/nms.cpp \
+              engine/src/inference_engine.cpp \
+              engine/src/vulkan_pipeline.cpp \
+              engine/src/engine.cpp \
+              engine/src/hisn_jni.cpp \
+              -lvulkan -llog \
+              -o build/arm64-v8a/libhisn_engine.so
+            echo "libhisn_engine.so built successfully."
+          fi

@@ -1,0 +1,12 @@
+# Build artifacts
+build/
+engine/shaders/spv/
+.gradle/
+app/build/
+local.properties
+*.iml
+.idea/
+*.spv
+*.so
+*.o
+*.exe
