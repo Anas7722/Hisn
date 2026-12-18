@@ -255,15 +255,19 @@ int main(int argc, char** argv) {
                          std::fabs(decoded[0].x1 - 0.375f) < 1e-4f &&
                          std::fabs(decoded[0].x2 - 0.625f) < 1e-4f &&
                          std::fabs(decoded[0].score - 0.91f) < 1e-4f);
-    std::printf("  YOLO11n [1,84,8400]  : %s (decoded=%zu, x1=%.3f, x2=%.3f)\n",
-                yoloOk ? "PASS" : "FAIL", decCount,
+    hisn::Yolo11Params badParams{};
+    badParams.numClasses = 0xFFFFu;
+    const bool yoloGuardOk = (hisn::decodeYolo11Output(fakeYolo, badParams, decoded) == 0);
+    std::printf("  YOLO11n [1,84,8400]  : %s (decoded=%zu, x1=%.3f, x2=%.3f, guard=%s)\n",
+                (yoloOk && yoloGuardOk) ? "PASS" : "FAIL", decCount,
                 decCount > 0 ? decoded[0].x1 : 0.0f,
-                decCount > 0 ? decoded[0].x2 : 0.0f);
+                decCount > 0 ? decoded[0].x2 : 0.0f,
+                yoloGuardOk ? "PASS" : "FAIL");
 
     std::printf("\nCPU micro-timings (avg over %d iterations; NOT a real-device <12ms NPU benchmark):\n", iterations);
     std::printf("  Level 0 diff (CPU)   : %.4f ms\n", sumDiffMs / static_cast<float>(iterations));
     std::printf("  YOLO11n decode (CPU) : %.4f ms\n", avgDecMs);
     std::printf("  NMS (1024 boxes)     : %.4f ms\n", avgNmsMs);
 
-    return (staticSkipped && changedPassed && kept > 0 && yoloOk) ? 0 : 1;
+    return (staticSkipped && changedPassed && kept > 0 && yoloOk && yoloGuardOk) ? 0 : 1;
 }

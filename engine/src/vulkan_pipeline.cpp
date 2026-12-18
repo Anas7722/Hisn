@@ -232,7 +232,6 @@ bool submitCompute(VulkanState& s,
                    uint32_t groupsX,
                    uint32_t groupsY,
                    VkBuffer resetStatsBuffer = VK_NULL_HANDLE) noexcept {
-    vkResetFences(s.device, 1, &s.submitFence);
     vkResetCommandBuffer(s.commandBuffer, 0);
 
     VkCommandBufferBeginInfo beginCi{};
@@ -267,6 +266,11 @@ bool submitCompute(VulkanState& s,
     vkCmdDispatch(s.commandBuffer, groupsX, groupsY, 1);
 
     if (vkEndCommandBuffer(s.commandBuffer) != VK_SUCCESS) {
+        return false;
+    }
+
+    // Reset fence only after command buffer recording succeeded.
+    if (vkResetFences(s.device, 1, &s.submitFence) != VK_SUCCESS) {
         return false;
     }
 

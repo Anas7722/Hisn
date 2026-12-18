@@ -55,6 +55,8 @@ public:
 
     // Binds concrete Vulkan resources via vkUpdateDescriptorSets before dispatching.
     // Handles are passed as opaque uint64_t (VkSampler/VkImageView/VkBuffer) to keep header lightweight.
+    // Requirement: `diffStatsBuffer` MUST be created with VK_BUFFER_USAGE_TRANSFER_DST_BIT
+    // because dispatchLevel0() zeroes it via vkCmdFillBuffer before each shader dispatch.
     bool bindLevel0Descriptors(uint64_t currentSampler,
                                uint64_t currentImageView,
                                uint64_t prevLuma64ImageView,
