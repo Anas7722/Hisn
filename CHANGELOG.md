@@ -58,6 +58,12 @@ Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tf
     - Full `InferenceEngine` loop (`640×640`, GPU OpenCL + `LockTensorBuffer(READ)` + decode): **`p50 = 30.506 ms` (`32.70 FPS`) → `p50 = 21.491 ms` (`46.18 FPS`)** (`min = 16.790 ms`).
     - Remaining bottleneck isolated: `~10.5 ms` is synchronous OpenCL→CPU readback of the `2.82 MB` `[1, 84, 8400]` output buffer (vs. `10.604 ms` pure GPU compute). Moving to `320×320` or GPU thresholding will close the remaining gap under `< 12 ms`.
 
+- **PR (`perf/phase1-320x320-benchmark`):** Updated `litert_gpu_bench.cpp` to dynamically allocate all signature output buffers (`LiteRtGetNumSignatureOutputs`), enabling multi-output `320×320 INT8` model benchmarking.
+  - Measured **`EfficientDet-Lite0` (`320×320 INT8`, Google official model)** on **Samsung Galaxy S24 Ultra (`SM-S928U1` / Android 16 API 36)** (`50` runs, `10` warmup):
+    - **`GPU (OpenCL / Adreno 750)` (`266/266` nodes — 100%):** `min = 5.632 ms` | **`p50 = 6.580 ms`** | **`p90 = 7.352 ms`** | **`avg = 6.605 ms` (`151.40 FPS`)** | **`max = 8.123 ms`** | compile `1113.66 ms`
+    - `CPU (XNNPACK / KleidiAI)` (`253/266` nodes): `min = 13.827 ms` | `p50 = 14.018 ms` | `p90 = 14.160 ms` | `avg = 14.021 ms` (`71.32 FPS`) | compile `14.29 ms`
+  - *(Note: `EfficientDet-Lite0` is used as a real `320×320 INT8` latency benchmark because `Arm/yolo11n-int8-litert-vivo-x300` is `640×640` and `ultralytics` export stalled on Windows.)*
+
 ### Still Open (Not Yet Verified)
 - End-to-end GPU-resident `AHardwareBuffer → Vulkan → LiteRT → Dual Kawase Blur` frame timing `< 12 ms` (measured, not estimated).
 - Note: Commit `ea5351d` (`chore: clear repository to rebuild from scratch`) was pushed directly to `main` prior to PRs #38–#51.
