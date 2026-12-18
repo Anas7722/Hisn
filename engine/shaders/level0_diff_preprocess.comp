@@ -1,0 +1,58 @@
+#version 450
+
+// Level 0 Fast Gate (64x64 Frame Diff) + Optional Resize/Normalize Preprocess
+// Dispatched in one pass to stay under the 0.5ms GPU budget.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uCurrentFrame;
+layout(set = 0, binding = 1, rgba8) uniform image2D uPrevLuma64;
+
+layout(set = 0, binding = 2, std430) buffer DiffStats {
+    uint changedPixels;
+    uint totalDiffSum;
+} uStats;
+
+// Packed NHWC RGB output buffer (3 * dstWidth * dstHeight floats, normalized [0,1]).
+layout(set = 0, binding = 3, std430) writeonly buffer ModelInput {
+    float data[];
+} uModelInput;
+
+layout(push_constant) uniform PushConstants {
+    uint dstWidth;     // e.g. 320 or 416
+    uint dstHeight;    // e.g. 320 or 416
+    uint diffThreshold; // per-pixel luma delta threshold [0..255]
+    uint runPreprocess; // 0 = diff only, 1 = diff + resize/normalize
+} pc;
+
+float rgbToLuma(vec3 rgb) {
+    return dot(rgb, vec3(0.299, 0.587, 0.114));
+}
+
+void main() {
+    uvec2 gid = gl_GlobalInvocationID.xy;
+
+    // 1. Level 0 gate: compute 64x64 luma frame diff.
+    if (gid.x < 64u && gid.y < 64u) {
+        vec2 uv = (vec2(gid) + 0.5) / 64.0;
+        vec3 rgb = texture(uCurrentFrame, uv).rgb;
+        float curLuma = rgbToLuma(rgb);
+        float prevLuma = imageLoad(uPrevLuma64, ivec2(gid)).r;
+
+        uint delta = uint(abs(curLuma - prevLuma) * 255.0 + 0.5);
+        if (delta > pc.diffThreshold) {
+            atomicAdd(uStats.changedPixels, 1u);
+        }
+        atomicAdd(uStats.totalDiffSum, delta);
+        imageStore(uPrevLuma64, ivec2(gid), vec4(curLuma, 0.0, 0.0, 1.0));
+    }
+
+    // 2. Optional resize & normalize directly into shared NPU input buffer.
+    if (pc.runPreprocess != 0u && gid.x < pc.dstWidth && gid.y < pc.dstHeight) {
+        vec2 uv = (vec2(gid) + 0.5) / vec2(pc.dstWidth, pc.dstHeight);
+        vec3 rgb = texture(uCurrentFrame, uv).rgb;
+        uint base = (gid.y * pc.dstWidth + gid.x) * 3u;
+        uModelInput.data[base + 0u] = rgb.r;
+        uModelInput.data[base + 1u] = rgb.g;
+        uModelInput.data[base + 2u] = rgb.b;
+    }
+}

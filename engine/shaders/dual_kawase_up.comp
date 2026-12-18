@@ -1,0 +1,34 @@
+#version 450
+
+// Dual Kawase Blur - Upsample pass (8-tap kernel).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uSrc;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2D uDst;
+
+layout(push_constant) uniform PushConstants {
+    vec2 dstTexelSize; // 1.0 / dstSize
+    float offset;      // blur radius multiplier
+} pc;
+
+void main() {
+    ivec2 dstSize = imageSize(uDst);
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= dstSize.x || gid.y >= dstSize.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(gid) + 0.5) * pc.dstTexelSize;
+    vec2 hp = pc.dstTexelSize * pc.offset;
+
+    vec4 sum = texture(uSrc, uv + vec2(-hp.x * 2.0, 0.0));
+    sum += texture(uSrc, uv + vec2(-hp.x, hp.y)) * 2.0;
+    sum += texture(uSrc, uv + vec2(0.0, hp.y * 2.0));
+    sum += texture(uSrc, uv + vec2(hp.x, hp.y)) * 2.0;
+    sum += texture(uSrc, uv + vec2(hp.x * 2.0, 0.0));
+    sum += texture(uSrc, uv + vec2(hp.x, -hp.y)) * 2.0;
+    sum += texture(uSrc, uv + vec2(0.0, -hp.y * 2.0));
+    sum += texture(uSrc, uv + vec2(-hp.x, -hp.y)) * 2.0;
+
+    imageStore(uDst, gid, sum / 12.0);
+}
