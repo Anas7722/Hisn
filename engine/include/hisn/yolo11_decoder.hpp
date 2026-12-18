@@ -25,4 +25,9 @@ std::size_t decodeYolo11Output(std::span<const float> outputTensor,
                                const Yolo11Params& params,
                                std::span<BoundingBox> outCandidates) noexcept;
 
+// Portable scalar reference decoder (for NEON vs Scalar equivalence testing).
+std::size_t decodeYolo11OutputScalar(std::span<const float> outputTensor,
+                                     const Yolo11Params& params,
+                                     std::span<BoundingBox> outCandidates) noexcept;
+
 } // namespace hisn
