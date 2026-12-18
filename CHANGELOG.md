@@ -52,6 +52,12 @@ Model: `Arm/yolo11n-int8-litert-vivo-x300` (`yolo11n_android_litert_optimized.tf
   - Verified APK build (`app-debug.apk`): **`34,008,671` bytes (`32.4 MB`)** with `libhisn_engine.so` (`64,640 B`), `libLiteRt.so` (`6,181,944 B`), `libLiteRtClGlAccelerator.so` (`4,218,336 B`), `libc++_shared.so` (`1,292,896 B`).
   - Verified live launch & re-init on **Samsung Galaxy S24 Ultra (`SM-S928U1` / Android 16 API 36)**: `GPU (OpenCL / Vulkan)`, `Vulkan جاهز: نعم`, `النموذج محمّل: نعم`, 1st init **`229.9 ms`**, 2nd re-init **`237.3 ms`**, memory before model `PSS 116,109 KB / RSS 225,124 KB` → after model `PSS 185,818 KB / RSS 303,988 KB`.
 
+- **PR (`perf/phase1-neon-decode-breakdown`):** Rewrote `decodeYolo11Output()` as a cache-blocked (`kBlock=128`) **ARM NEON** kernel (with clean portable scalar fallback), turning `[84, 8400]` 33 KB strided cache misses into sequential L1-cache streaming + 4-wide SIMD.
+  - Measured on **Samsung Galaxy S24 Ultra (`SM-S928U1`)**:
+    - `YOLO11n decode [1,84,8400]`: **`1.4360 ms` → `0.3084 ms` (`4.65×` faster!)**
+    - Full `InferenceEngine` loop (`640×640`, GPU OpenCL + `LockTensorBuffer(READ)` + decode): **`p50 = 30.506 ms` (`32.70 FPS`) → `p50 = 21.491 ms` (`46.18 FPS`)** (`min = 16.790 ms`).
+    - Remaining bottleneck isolated: `~10.5 ms` is synchronous OpenCL→CPU readback of the `2.82 MB` `[1, 84, 8400]` output buffer (vs. `10.604 ms` pure GPU compute). Moving to `320×320` or GPU thresholding will close the remaining gap under `< 12 ms`.
+
 ### Still Open (Not Yet Verified)
 - End-to-end GPU-resident `AHardwareBuffer → Vulkan → LiteRT → Dual Kawase Blur` frame timing `< 12 ms` (measured, not estimated).
 - Note: Commit `ea5351d` (`chore: clear repository to rebuild from scratch`) was pushed directly to `main` prior to PRs #38–#51.
