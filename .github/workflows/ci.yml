@@ -150,3 +150,25 @@ jobs:
             fi
             echo "LiteRT C API compile checks passed."
           fi
+
+      - name: Setup JDK 21 for Android Gradle build
+        if: steps.ndk.outputs.has_engine == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle 8.7
+        if: steps.ndk.outputs.has_engine == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install Android SDK packages & build debug APK
+        if: steps.ndk.outputs.has_engine == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" >/dev/null
+          gradle :app:assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
