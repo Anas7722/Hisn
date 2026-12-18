@@ -6,7 +6,6 @@
 
 #ifdef HISN_HAS_LITERT
 #include "hisn/litert_c_api.h"
-#include <cstdio>
 #endif
 
 namespace hisn {
@@ -15,24 +14,56 @@ namespace {
 
 #ifdef HISN_HAS_LITERT
 struct LiteRtState {
-    TfLiteModel* model = nullptr;
-    TfLiteInterpreterOptions* options = nullptr;
-    TfLiteInterpreter* interpreter = nullptr;
+    LiteRtEnvironment env = nullptr;
+    LiteRtModel model = nullptr;
+    LiteRtCompiledModel compiledModel = nullptr;
+    LiteRtTensorBuffer inputBuf = nullptr;
+    LiteRtTensorBuffer outputBuf = nullptr;
+    LiteRtRankedTensorType inputType{};
+    LiteRtRankedTensorType outputType{};
+    std::size_t inputBytes = 0;
+    std::size_t outputBytes = 0;
+    std::size_t numAnchors = 8400;
+    std::size_t numClasses = 80;
 };
+
+std::size_t elementByteSize(int elemType) noexcept {
+    if (elemType == HISN_LITERT_ELEM_FLOAT32) {
+        return 4;
+    }
+    if (elemType == 2 || elemType == 3 || elemType == 4 || elemType == 9) {
+        return 1; // int8 / uint8 / bool
+    }
+    return 4;
+}
+
+std::size_t tensorByteSize(const LiteRtRankedTensorType& t) noexcept {
+    std::size_t count = 1;
+    for (unsigned int i = 0; i < t.layout.rank; ++i) {
+        count *= static_cast<std::size_t>(t.layout.dimensions[i] > 0 ? t.layout.dimensions[i] : 1);
+    }
+    return count * elementByteSize(t.element_type);
+}
 
 void destroyLiteRt(void*& handle) noexcept {
     if (handle == nullptr) {
         return;
     }
     auto* state = static_cast<LiteRtState*>(handle);
-    if (state->interpreter != nullptr) {
-        TfLiteInterpreterDelete(state->interpreter);
+    if (state->outputBuf != nullptr) {
+        LiteRtDestroyTensorBuffer(state->outputBuf);
     }
-    if (state->options != nullptr) {
-        TfLiteInterpreterOptionsDelete(state->options);
+    if (state->inputBuf != nullptr) {
+        LiteRtDestroyTensorBuffer(state->inputBuf);
+    }
+    if (state->compiledModel != nullptr) {
+        LiteRtDestroyCompiledModel(state->compiledModel);
     }
     if (state->model != nullptr) {
-        TfLiteModelDelete(state->model);
+        LiteRtDestroyModel(state->model);
+    }
+    if (state->env != nullptr) {
+        LiteRtDestroyEnvironment(state->env);
     }
     delete state;
     handle = nullptr;
@@ -110,59 +141,108 @@ bool InferenceEngine::loadModel(const std::string& modelPath,
 bool InferenceEngine::tryBackend(InferenceBackend backend,
                                  const std::string& modelPath,
                                  uint32_t inputSize) {
-    (void)backend;
-    (void)modelPath;
     (void)inputSize;
 #ifdef HISN_HAS_LITERT
+    // Built-in LiteRT 2.5.0 CompiledModel supports OpenCL GPU (via libLiteRtClGlAccelerator.so)
+    // and XNNPACK/KleidiAI CPU. Vendor NPU plugins attach separately when present.
+    int hwAccel = 0;
+    if (backend == InferenceBackend::GpuDelegate) {
+        hwAccel = HISN_LITERT_HW_GPU | HISN_LITERT_HW_CPU;
+    } else if (backend == InferenceBackend::CpuXnnpack) {
+        hwAccel = HISN_LITERT_HW_CPU;
+    } else {
+        return false;
+    }
+
     auto* state = new LiteRtState();
-    state->model = TfLiteModelCreateFromFile(modelPath.c_str());
-    if (state->model == nullptr) {
-        void* raw = state;
+    void* raw = state;
+
+    if (LiteRtCreateEnvironment(0, nullptr, &state->env) != HISN_LITERT_STATUS_OK) {
+        destroyLiteRt(raw);
+        return false;
+    }
+    if (LiteRtCreateModelFromFile(state->env, modelPath.c_str(), &state->model) != HISN_LITERT_STATUS_OK) {
         destroyLiteRt(raw);
         return false;
     }
 
-    state->options = TfLiteInterpreterOptionsCreate();
-    TfLiteInterpreterOptionsSetNumThreads(state->options, 4);
-
-    // Delegate binding: QNN/NeuroPilot/GPU attach via external delegate packages.
-    // Built-in libLiteRt.so provides NNAPI and XNNPACK/KleidiAI CPU acceleration.
-    if (backend == InferenceBackend::NpuQnn ||
-        backend == InferenceBackend::NpuNeuroPilot ||
-        backend == InferenceBackend::GpuDelegate) {
-        void* raw = state;
+    LiteRtOptions opts = nullptr;
+    if (LiteRtCreateOptions(&opts) != HISN_LITERT_STATUS_OK) {
+        destroyLiteRt(raw);
+        return false;
+    }
+    LiteRtSetOptionsHardwareAccelerators(opts, hwAccel);
+    const LiteRtStatus cmSt = LiteRtCreateCompiledModel(state->env, state->model, opts, &state->compiledModel);
+    LiteRtDestroyOptions(opts);
+    if (cmSt != HISN_LITERT_STATUS_OK || state->compiledModel == nullptr) {
         destroyLiteRt(raw);
         return false;
     }
 
-    if (backend == InferenceBackend::NpuNnapi) {
-        TfLiteInterpreterOptionsSetUseNNAPI(state->options, true);
-    }
-
-    state->interpreter = TfLiteInterpreterCreate(state->model, state->options);
-    if (state->interpreter == nullptr ||
-        TfLiteInterpreterAllocateTensors(state->interpreter) != kTfLiteOk) {
-        void* raw = state;
+    LiteRtSignature sig = nullptr;
+    LiteRtTensor inTensor = nullptr;
+    LiteRtTensor outTensor = nullptr;
+    if (LiteRtGetModelSignature(state->model, 0, &sig) != HISN_LITERT_STATUS_OK ||
+        LiteRtGetSignatureInputTensorByIndex(sig, 0, &inTensor) != HISN_LITERT_STATUS_OK ||
+        LiteRtGetSignatureOutputTensorByIndex(sig, 0, &outTensor) != HISN_LITERT_STATUS_OK ||
+        LiteRtGetRankedTensorType(inTensor, &state->inputType) != HISN_LITERT_STATUS_OK ||
+        LiteRtGetRankedTensorType(outTensor, &state->outputType) != HISN_LITERT_STATUS_OK) {
         destroyLiteRt(raw);
         return false;
     }
 
-    // Update effective input size from tensor shape if available ([1,3,H,W] or [1,H,W,3]).
-    const TfLiteTensor* input = TfLiteInterpreterGetInputTensor(state->interpreter, 0);
-    if (input != nullptr && TfLiteTensorNumDims(input) == 4) {
-        const int32_t d1 = TfLiteTensorDim(input, 1);
-        const int32_t d2 = TfLiteTensorDim(input, 2);
-        const int32_t d3 = TfLiteTensorDim(input, 3);
-        if (d1 == 3 && d2 > 0 && d3 > 0) {
+    state->inputBytes = tensorByteSize(state->inputType);
+    state->outputBytes = tensorByteSize(state->outputType);
+
+    if (state->inputType.layout.rank == 4) {
+        const int32_t d1 = state->inputType.layout.dimensions[1];
+        const int32_t d2 = state->inputType.layout.dimensions[2];
+        const int32_t d3 = state->inputType.layout.dimensions[3];
+        if (d1 == 3 && d2 > 0) {
             inputSize_ = static_cast<uint32_t>(d2);
-        } else if (d3 == 3 && d1 > 0 && d2 > 0) {
+        } else if (d3 == 3 && d1 > 0) {
             inputSize_ = static_cast<uint32_t>(d1);
         }
+    }
+
+    if (state->outputType.layout.rank == 3 &&
+        state->outputType.layout.dimensions[1] > 4 &&
+        state->outputType.layout.dimensions[2] > 0) {
+        state->numClasses = static_cast<std::size_t>(state->outputType.layout.dimensions[1] - 4);
+        state->numAnchors = static_cast<std::size_t>(state->outputType.layout.dimensions[2]);
+    }
+
+    LiteRtTensorBufferRequirements inReq = nullptr;
+    LiteRtTensorBufferRequirements outReq = nullptr;
+    LiteRtGetCompiledModelInputBufferRequirements(state->compiledModel, 0, 0, &inReq);
+    LiteRtGetCompiledModelOutputBufferRequirements(state->compiledModel, 0, 0, &outReq);
+
+    LiteRtStatus inSt = (inReq != nullptr)
+        ? LiteRtCreateManagedTensorBufferFromRequirements(state->env, &state->inputType, inReq, &state->inputBuf)
+        : -1;
+    if (inSt != HISN_LITERT_STATUS_OK) {
+        inSt = LiteRtCreateManagedTensorBuffer(
+            state->env, HISN_LITERT_TENSOR_BUF_HOST_MEMORY, &state->inputType, state->inputBytes, &state->inputBuf);
+    }
+
+    LiteRtStatus outSt = (outReq != nullptr)
+        ? LiteRtCreateManagedTensorBufferFromRequirements(state->env, &state->outputType, outReq, &state->outputBuf)
+        : -1;
+    if (outSt != HISN_LITERT_STATUS_OK) {
+        outSt = LiteRtCreateManagedTensorBuffer(
+            state->env, HISN_LITERT_TENSOR_BUF_HOST_MEMORY, &state->outputType, state->outputBytes, &state->outputBuf);
+    }
+
+    if (inSt != HISN_LITERT_STATUS_OK || outSt != HISN_LITERT_STATUS_OK) {
+        destroyLiteRt(raw);
+        return false;
     }
 
     nativeHandle_ = state;
     return true;
 #else
+    (void)backend;
+    (void)modelPath;
     return false;
 #endif
 }
@@ -182,42 +262,58 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
     }
 #ifdef HISN_HAS_LITERT
     auto* state = static_cast<LiteRtState*>(nativeHandle_);
-    TfLiteTensor* input = TfLiteInterpreterGetInputTensor(state->interpreter, 0);
-    if (input == nullptr) {
-        return 0;
+
+    // Upload input only when caller provides a CPU float buffer.
+    // Pass an empty span for the zero-copy GPU-resident buffer path.
+    if (!inputRgb.empty()) {
+        void* inPtr = nullptr;
+        if (LiteRtLockTensorBuffer(state->inputBuf, &inPtr, HISN_LITERT_LOCK_WRITE) == HISN_LITERT_STATUS_OK &&
+            inPtr != nullptr) {
+            if (state->inputType.element_type == HISN_LITERT_ELEM_FLOAT32) {
+                const std::size_t copyBytes = std::min(state->inputBytes, inputRgb.size() * sizeof(float));
+                std::memcpy(inPtr, inputRgb.data(), copyBytes);
+            } else {
+                const std::size_t count = std::min(state->inputBytes, inputRgb.size());
+                auto* dst = static_cast<int8_t*>(inPtr);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const int q = static_cast<int>(inputRgb[i] * 255.0f) - 128;
+                    dst[i] = static_cast<int8_t>(q < -128 ? -128 : (q > 127 ? 127 : q));
+                }
+            }
+            LiteRtUnlockTensorBuffer(state->inputBuf);
+        }
     }
-    const std::size_t expectedBytes = TfLiteTensorByteSize(input);
-    const std::size_t providedBytes = inputRgb.size() * sizeof(float);
-    if (providedBytes < expectedBytes) {
+
+    if (LiteRtRunCompiledModel(state->compiledModel, 0, 1, &state->inputBuf, 1, &state->outputBuf) !=
+        HISN_LITERT_STATUS_OK) {
         return 0;
     }
 
-    if (TfLiteTensorCopyFromBuffer(input, inputRgb.data(), expectedBytes) != kTfLiteOk) {
-        return 0;
-    }
-    if (TfLiteInterpreterInvoke(state->interpreter) != kTfLiteOk) {
+    if (state->outputType.element_type != HISN_LITERT_ELEM_FLOAT32) {
         return 0;
     }
 
-    const TfLiteTensor* output = TfLiteInterpreterGetOutputTensor(state->interpreter, 0);
-    if (output == nullptr || TfLiteTensorType(output) != kTfLiteFloat32) {
-        return 0;
-    }
-
-    const std::size_t outCount = TfLiteTensorByteSize(output) / sizeof(float);
-    const auto* outPtr = static_cast<const float*>(TfLiteTensorData(output));
-    if (outPtr == nullptr) {
+    void* outPtr = nullptr;
+    if (LiteRtLockTensorBuffer(state->outputBuf, &outPtr, HISN_LITERT_LOCK_READ) != HISN_LITERT_STATUS_OK ||
+        outPtr == nullptr) {
         return 0;
     }
 
     Yolo11Params params{};
     params.inputWidth = inputSize_;
     params.inputHeight = inputSize_;
-    params.numClasses = 80;
-    params.numAnchors = 8400;
+    params.numClasses = state->numClasses;
+    params.numAnchors = state->numAnchors;
     params.scoreThreshold = 0.25f;
 
-    return decodeYolo11Output(std::span<const float>(outPtr, outCount), params, outCandidates);
+    const std::size_t floatCount = state->outputBytes / sizeof(float);
+    const std::size_t decoded = decodeYolo11Output(
+        std::span<const float>(static_cast<const float*>(outPtr), floatCount),
+        params,
+        outCandidates);
+
+    LiteRtUnlockTensorBuffer(state->outputBuf);
+    return decoded;
 #else
     (void)inputRgb;
     (void)outCandidates;
