@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <chrono>
 #include <vector>
 
@@ -212,6 +213,9 @@ static bool runBench(const char* label, int accel, const char* modelPath, int ru
             auto* f = static_cast<float*>(inPtr);
             const size_t n = inBytes / sizeof(float);
             for (size_t i = 0; i < n; ++i) f[i] = 0.5f;
+        } else {
+            // Initialize INT8 / UINT8 / quantized buffers deterministically instead of leaving garbage memory.
+            std::memset(inPtr, 0, inBytes);
         }
         LiteRtUnlockTensorBuffer(inBuf);
     }
