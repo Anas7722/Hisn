@@ -592,6 +592,56 @@ void testProcessOverlayRgbaBuffer() {
            "processOverlayRgbaBuffer forceSceneCut resets active tracks and cadence");
 }
 
+void testComputeBoxMosaicColors() {
+    // 16x16 RGBA image with 4 solid quadrants:
+    // Top-left: Red (255,0,0), Top-right: Green (0,255,0)
+    // Bottom-left: Blue (0,0,255), Bottom-right: White (255,255,255)
+    constexpr uint32_t kW = 16;
+    constexpr uint32_t kH = 16;
+    constexpr uint32_t kStride = kW * 4;
+    std::vector<uint8_t> rgba(kH * kStride, 255);
+    for (uint32_t y = 0; y < kH; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const std::size_t idx = y * kStride + x * 4;
+            if (y < 8 && x < 8) {
+                rgba[idx + 0] = 255; rgba[idx + 1] = 0;   rgba[idx + 2] = 0;   rgba[idx + 3] = 255;
+            } else if (y < 8 && x >= 8) {
+                rgba[idx + 0] = 0;   rgba[idx + 1] = 255; rgba[idx + 2] = 0;   rgba[idx + 3] = 255;
+            } else if (y >= 8 && x < 8) {
+                rgba[idx + 0] = 0;   rgba[idx + 1] = 0;   rgba[idx + 2] = 255; rgba[idx + 3] = 255;
+            } else {
+                rgba[idx + 0] = 255; rgba[idx + 1] = 255; rgba[idx + 2] = 255; rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    const std::array<float, hisn::HisnEngine::kPackedOverlayBoxFloats> fullBox{
+        0.0f, 0.0f, 1.0f, 1.0f, 0.90f, 0.0f, 1.0f
+    };
+    std::array<int32_t, hisn::HisnEngine::kMosaicCells> mosaic{};
+    const std::size_t written = hisn::HisnEngine::computeBoxMosaicColors(
+        rgba, kW, kH, kStride, fullBox.data(), 1, mosaic);
+    expect(written == 1, "computeBoxMosaicColors writes 1 box (64 cells)");
+    expect(mosaic[0 * 8 + 0] == static_cast<int32_t>(0xFFFF0000u) &&
+               mosaic[0 * 8 + 7] == static_cast<int32_t>(0xFF00FF00u) &&
+               mosaic[7 * 8 + 0] == static_cast<int32_t>(0xFF0000FFu) &&
+               mosaic[7 * 8 + 7] == static_cast<int32_t>(0xFFFFFFFFu),
+           "computeBoxMosaicColors produces exact 0xFFRRGGBB colors for all 4 quadrants");
+
+    // Empty / invalid box fills fallback color safely without crashing.
+    const std::array<float, hisn::HisnEngine::kPackedOverlayBoxFloats> emptyBox{
+        0.5f, 0.5f, 0.5f, 0.5f, 0.90f, 0.0f, 2.0f
+    };
+    expect(hisn::HisnEngine::computeBoxMosaicColors(rgba, kW, kH, kStride, emptyBox.data(), 1, mosaic) == 1 &&
+               mosaic[0] == static_cast<int32_t>(0xFF14181Eu),
+           "computeBoxMosaicColors writes fallback ARGB for degenerate box");
+
+    // Undersized output buffer returns 0 safely.
+    std::array<int32_t, 63> tooSmall{};
+    expect(hisn::HisnEngine::computeBoxMosaicColors(rgba, kW, kH, kStride, fullBox.data(), 1, tooSmall) == 0,
+           "computeBoxMosaicColors returns 0 when output buffer cannot hold 64 cells");
+}
+
 } // namespace
 
 int main() {
@@ -608,6 +658,7 @@ int main() {
     testOverlayFramePipelineAndPacking();
     testPreprocessLayoutsClassMapAndFailClosed();
     testProcessOverlayRgbaBuffer();
+    testComputeBoxMosaicColors();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

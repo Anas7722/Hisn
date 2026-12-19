@@ -48,6 +48,8 @@ public:
 
     static constexpr std::size_t kPackedOverlayBoxFloats = 7; // [x1, y1, x2, y2, score, classId, trackId]
     static constexpr std::size_t kMaxOverlayBoxes = ByteTracker::kMaxTracks;
+    static constexpr std::size_t kMosaicGrid = 8;
+    static constexpr std::size_t kMosaicCells = kMosaicGrid * kMosaicGrid; // 64 ARGB cells per box
 
     // Processes an overlay frame through Level 0 gate -> cadence -> detector or Kalman predict.
     // Writes confirmed active tracks into `outPacked` (7 floats per box). Zero allocations.
@@ -72,6 +74,29 @@ public:
                                          bool forceSceneCut,
                                          std::span<float> outPacked,
                                          FrameTimings& timings) noexcept;
+
+    // Same as processOverlayRgbaBuffer, additionally computing an 8x8 live-color
+    // ARGB (0xFFRRGGBB) mosaic grid per detected box directly from the locked RGBA frame.
+    std::size_t processOverlayRgbaBufferWithMosaic(std::span<const uint8_t> rgba,
+                                                   uint32_t width,
+                                                   uint32_t height,
+                                                   uint32_t strideBytes,
+                                                   bool readingMode,
+                                                   bool forceSceneCut,
+                                                   std::span<float> outPacked,
+                                                   std::span<int32_t> outMosaicArgb,
+                                                   FrameTimings& timings) noexcept;
+
+    // Computes an 8x8 average-color ARGB (0xFFRRGGBB) mosaic per normalized [x1,y1,x2,y2]
+    // box in `packedBoxes` (stride kPackedOverlayBoxFloats) using a fast 3x3 sub-grid per cell.
+    // Returns number of boxes whose mosaic cells were written into `outArgb`.
+    static std::size_t computeBoxMosaicColors(std::span<const uint8_t> rgba,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint32_t strideBytes,
+                                              const float* packedBoxes,
+                                              std::size_t boxCount,
+                                              std::span<int32_t> outArgb) noexcept;
 
     // Serializes confirmed TrackedBox entries into packed 7-float tuples:
     // [x1, y1, x2, y2, score, classId, trackId]. Truncates safely to `outPacked`.
