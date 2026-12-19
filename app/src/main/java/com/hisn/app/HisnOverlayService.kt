@@ -61,6 +61,8 @@ class HisnOverlayService : Service() {
     @Volatile private var pendingSceneCut = false
     @Volatile private var isCleaningUp = false
     private var processedFrames = 0L
+    private var drawUpdates = 0L
+    private var lastDrawnRectCount = 0
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -329,12 +331,15 @@ class HisnOverlayService : Service() {
         // translationX = r.left always maps directly from the physical left screen edge.
         val root = FrameLayout(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            visibility = View.VISIBLE
+            alpha = 1f
         }
         val pixelShield = getDrawable(R.drawable.hisn_pixel_shield)
         blurViews.clear()
         for (i in 0 until OVERLAY_POOL_SIZE) {
             val view = View(this).apply {
                 visibility = View.GONE
+                alpha = 1f
                 pivotX = 0f
                 pivotY = 0f
                 // Hardware-accelerated vector mosaic shield (zero Bitmap, zero Canvas,
@@ -388,10 +393,25 @@ class HisnOverlayService : Service() {
                 view.scaleY = (r.height / BASE_VIEW_PX).coerceAtLeast(0.01f)
                 if (view.visibility != View.VISIBLE) {
                     view.visibility = View.VISIBLE
+                    view.invalidate()
                 }
             } else if (view.visibility != View.GONE) {
                 view.visibility = View.GONE
             }
+        }
+        drawUpdates += 1L
+        val transitionToVisible = lastDrawnRectCount == 0 && rects.isNotEmpty()
+        lastDrawnRectCount = rects.size
+        if (transitionToVisible || drawUpdates % LOG_INTERVAL_FRAMES == 0L) {
+            val firstRect = rects.firstOrNull()
+            val r0x1 = synchronized(uiSnapshotLock) { uiSnapshotBoxes[0] }
+            val r0y1 = synchronized(uiSnapshotLock) { uiSnapshotBoxes[1] }
+            val r0x2 = synchronized(uiSnapshotLock) { uiSnapshotBoxes[2] }
+            val r0y2 = synchronized(uiSnapshotLock) { uiSnapshotBoxes[3] }
+            Log.i(
+                LOG_TAG,
+                "draw rects=${rects.size} raw0=(${"%.2f".format(r0x1)},${"%.2f".format(r0y1)},${"%.2f".format(r0x2)},${"%.2f".format(r0y2)}) rect0=$firstRect vis0=${blurViews[0].visibility} sz0=${blurViews[0].width}x${blurViews[0].height} root=${overlayRoot?.width}x${overlayRoot?.height} screen=${screenW}x${screenH}"
+            )
         }
     }
 
