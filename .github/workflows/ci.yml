@@ -88,6 +88,7 @@ jobs:
               -I engine/include \
               engine/src/image_hash_cache.cpp \
               engine/src/nms.cpp \
+              engine/src/tracker.cpp \
               engine/src/yolo11_decoder.cpp \
               engine/src/inference_engine.cpp \
               engine/src/vulkan_pipeline.cpp \
@@ -102,6 +103,7 @@ jobs:
                 -I engine/include \
                 engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
+                engine/src/tracker.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
                 engine/src/vulkan_pipeline.cpp \
@@ -114,6 +116,7 @@ jobs:
                 -I engine/include \
                 engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
+                engine/src/tracker.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
                 engine/src/vulkan_pipeline.cpp \
@@ -126,6 +129,7 @@ jobs:
                 -I engine/include \
                 engine/src/image_hash_cache.cpp \
                 engine/src/nms.cpp \
+                engine/src/tracker.cpp \
                 engine/src/yolo11_decoder.cpp \
                 engine/src/inference_engine.cpp \
                 engine/src/vulkan_pipeline.cpp \
@@ -144,6 +148,7 @@ jobs:
               -I engine/include \
               engine/src/image_hash_cache.cpp \
               engine/src/nms.cpp \
+              engine/src/tracker.cpp \
               engine/src/yolo11_decoder.cpp \
               engine/src/inference_engine.cpp \
               engine/src/vulkan_pipeline.cpp \
