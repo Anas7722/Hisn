@@ -99,6 +99,34 @@ class HisnNative(inputSize: Int = 320) : AutoCloseable {
         count
     }
 
+    fun processOverlayHardwareBufferWithMosaic(
+        buffer: HardwareBuffer?,
+        width: Int,
+        height: Int,
+        readingMode: Boolean,
+        forceSceneCut: Boolean,
+        outBoxes: FloatArray,
+        outMosaicArgb: IntArray
+    ): Int = synchronized(lock) {
+        if (handle == 0L || buffer == null || width <= 0 || height <= 0) return 0
+        val count = nativeProcessOverlayHardwareBufferWithMosaic(
+            handle,
+            buffer,
+            width,
+            height,
+            readingMode,
+            forceSceneCut,
+            outBoxes,
+            outMosaicArgb
+        )
+        cachedDetectorRuns = nativeOverlayDetectorRuns(handle)
+        cachedTrackedFrames = nativeOverlayTrackedFrames(handle)
+        cachedActiveTracks = nativeOverlayActiveTracks(handle)
+        cachedLevel0Skipped = nativeOverlayLevel0Skipped(handle)
+        cachedLastTrackerMs = nativeOverlayLastTrackerMs(handle)
+        count
+    }
+
     fun overlayDetectorRuns(): Long = cachedDetectorRuns
     fun overlayTrackedFrames(): Long = cachedTrackedFrames
     fun overlayActiveTracks(): Int = cachedActiveTracks
@@ -156,6 +184,16 @@ class HisnNative(inputSize: Int = 320) : AutoCloseable {
         forceSceneCut: Boolean,
         outBoxes: FloatArray
     ): Int
+    private external fun nativeProcessOverlayHardwareBufferWithMosaic(
+        handle: Long,
+        buffer: HardwareBuffer,
+        width: Int,
+        height: Int,
+        readingMode: Boolean,
+        forceSceneCut: Boolean,
+        outBoxes: FloatArray,
+        outMosaicArgb: IntArray
+    ): Int
     private external fun nativeOverlayDetectorRuns(handle: Long): Long
     private external fun nativeOverlayTrackedFrames(handle: Long): Long
     private external fun nativeOverlayActiveTracks(handle: Long): Int
@@ -166,6 +204,8 @@ class HisnNative(inputSize: Int = 320) : AutoCloseable {
     companion object {
         const val OVERLAY_BOX_STRIDE = 7 // [x1, y1, x2, y2, score, classId, trackId]
         const val MAX_OVERLAY_BOXES = 64
+        const val MOSAIC_GRID = 8
+        const val MOSAIC_CELLS = MOSAIC_GRID * MOSAIC_GRID
 
         const val STATUS_SAFE_MISS = 0
         const val STATUS_SAFE_CACHE_HIT = 1
