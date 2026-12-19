@@ -200,6 +200,79 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
         outPacked);
 }
 
+std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
+                                                 uint32_t width,
+                                                 uint32_t height,
+                                                 uint32_t strideBytes,
+                                                 bool readingMode,
+                                                 bool forceSceneCut,
+                                                 std::span<float> outPacked,
+                                                 FrameTimings& timings) noexcept {
+    if (forceSceneCut) {
+        tracker_.reset();
+    }
+
+    if (readingMode || config_.readingMode) {
+        timings = {};
+        timings.skippedByGate = true;
+        timings.detectorRan = false;
+        level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+
+    if (rgba.empty() || width == 0 || height == 0 ||
+        strideBytes < static_cast<uint64_t>(width) * 4u) {
+        timings = {};
+        timings.skippedByGate = true;
+        timings.detectorRan = false;
+        return 0;
+    }
+
+    const std::size_t minBytes =
+        static_cast<std::size_t>(height - 1u) * strideBytes + static_cast<std::size_t>(width) * 4u;
+    if (rgba.size() < minBytes) {
+        timings = {};
+        timings.skippedByGate = true;
+        timings.detectorRan = false;
+        return 0;
+    }
+
+    // Downsample RGBA8 directly into pre-allocated 64x64 luma buffer for Level 0 gate.
+    for (uint32_t y = 0; y < 64; ++y) {
+        const uint32_t sy = static_cast<uint32_t>(
+            (static_cast<uint64_t>(y) * height) / 64u);
+        const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * strideBytes;
+        for (uint32_t x = 0; x < 64; ++x) {
+            const uint32_t sx = static_cast<uint32_t>(
+                (static_cast<uint64_t>(x) * width) / 64u);
+            const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
+            // Fast integer BT.601 luma approximation: (77*R + 150*G + 29*B) >> 8
+            overlayLuma64_[y * 64u + x] = static_cast<uint8_t>(
+                (77u * px[0] + 150u * px[1] + 29u * px[2]) >> 8u);
+        }
+    }
+
+    std::span<const float> inputSpan{};
+    if (tracker_.shouldRunDetector() && inference_.isLoaded()) {
+        const uint32_t side = inference_.inputSize() > 0 ? inference_.inputSize()
+                            : (config_.inputSize > 0 ? config_.inputSize : 320u);
+        const std::size_t needed = static_cast<std::size_t>(side) * side * 3u;
+        if (evalInputRgb_.size() >= needed) {
+            resizeRgbaToRgb(
+                rgba,
+                width,
+                height,
+                strideBytes,
+                side,
+                inference_.inputLayout(),
+                std::span<float>(evalInputRgb_.data(), needed));
+            inputSpan = std::span<const float>(evalInputRgb_.data(), needed);
+        }
+    }
+
+    return processOverlayFrame(overlayLuma64_, inputSpan, false, false, outPacked, timings);
+}
+
 void HisnEngine::resizeRgbaToRgb(std::span<const uint8_t> rgba,
                                  uint32_t width,
                                  uint32_t height,

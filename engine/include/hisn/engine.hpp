@@ -59,6 +59,20 @@ public:
                                     std::span<float> outPacked,
                                     FrameTimings& timings) noexcept;
 
+    // Zero-allocation overlay entry point accepting a locked RGBA8 buffer.
+    // 1. Downsamples 64x64 luma for Level 0 frame-diff gate (0 NPU when static/reading mode).
+    // 2. On detector frames, resizes directly into pre-allocated model input buffer
+    //    matching inference_.inputSize() and inference_.inputLayout() (CHW or NHWC).
+    // 3. Runs inference -> NMS -> ByteTracker (confirmHits=1) -> packed [0,1] 7-float boxes.
+    std::size_t processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
+                                         uint32_t width,
+                                         uint32_t height,
+                                         uint32_t strideBytes,
+                                         bool readingMode,
+                                         bool forceSceneCut,
+                                         std::span<float> outPacked,
+                                         FrameTimings& timings) noexcept;
+
     // Serializes confirmed TrackedBox entries into packed 7-float tuples:
     // [x1, y1, x2, y2, score, classId, trackId]. Truncates safely to `outPacked`.
     static std::size_t packTrackedBoxes(std::span<const TrackedBox> tracks,
@@ -101,6 +115,7 @@ private:
     ImageHashCache hashCache_;
     float lastDecisionMs_ = 0.0f;
     std::atomic<uint64_t> level0SkippedCount_{0};
+    std::array<uint8_t, 64 * 64> overlayLuma64_{};
     std::array<BoundingBox, kMaxOverlayBoxes> overlayOutBoxes_{};
     std::array<TrackedBox, kMaxOverlayBoxes> overlayTrackedBoxes_{};
     std::vector<float> evalInputRgb_;

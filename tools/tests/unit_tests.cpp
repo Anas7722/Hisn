@@ -540,6 +540,58 @@ void testPreprocessLayoutsClassMapAndFailClosed() {
            "evaluateRgbaImage fails closed without poisoning hashCache_ as safe");
 }
 
+void testProcessOverlayRgbaBuffer() {
+    hisn::EngineConfig cfg{};
+    cfg.diffThreshold = 10;
+    cfg.minChangedRatio = 0.05f;
+    cfg.detectInterval = 6;
+    hisn::HisnEngine engine(cfg);
+
+    constexpr uint32_t kW = 64;
+    constexpr uint32_t kH = 64;
+    constexpr uint32_t kStride = kW * 4;
+    std::vector<uint8_t> rgbaDark(kH * kStride, 40);
+    std::vector<uint8_t> rgbaBright(kH * kStride, 210);
+    std::array<float, 8 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
+    hisn::FrameTimings t{};
+
+    // Reading mode -> 0 detector runs, increments level0Skipped.
+    const std::size_t nRead = engine.processOverlayRgbaBuffer(
+        rgbaDark, kW, kH, kStride, /*readingMode=*/true, /*forceSceneCut=*/false, packed, t);
+    expect(nRead == 0 && t.skippedByGate && !t.detectorRan &&
+               engine.detectorRuns() == 0 && engine.level0Skipped() == 1,
+           "processOverlayRgbaBuffer skips unconditionally in reading mode (0 detector runs)");
+
+    // Invalid stride guard -> never crashes, returns 0.
+    const std::size_t nBad = engine.processOverlayRgbaBuffer(
+        rgbaDark, kW, kH, /*strideBytes=*/4, false, false, packed, t);
+    expect(nBad == 0 && t.skippedByGate,
+           "processOverlayRgbaBuffer rejects invalid rowStride safely");
+
+    // First dynamic frame passes Level 0, second identical frame is skipped by Level 0.
+    engine.processOverlayRgbaBuffer(rgbaDark, kW, kH, kStride, false, false, packed, t);
+    expect(!t.skippedByGate && engine.detectorRuns() == 1,
+           "processOverlayRgbaBuffer runs detector cadence on initial dynamic frame");
+    engine.processOverlayRgbaBuffer(rgbaDark, kW, kH, kStride, false, false, packed, t);
+    expect(t.skippedByGate && engine.detectorRuns() == 1 && engine.level0Skipped() == 2,
+           "processOverlayRgbaBuffer skips identical static RGBA frame via Level 0");
+
+    // Bright dynamic frame passes Level 0 on intermediate cadence frame (trackedFrames == 1).
+    engine.processOverlayRgbaBuffer(rgbaBright, kW, kH, kStride, false, false, packed, t);
+    expect(!t.skippedByGate && !t.detectorRan && engine.trackedFrames() == 1,
+           "processOverlayRgbaBuffer predicts intermediate dynamic frame with zero detector call");
+
+    // Scene cut clears tracks and resets cadence so next frame runs detector immediately.
+    const hisn::BoundingBox det{0.20f, 0.20f, 0.60f, 0.60f, 0.90f, hisn::ClassId::FemaleFace};
+    std::array<hisn::BoundingBox, 4> tmpOut{};
+    engine.tracker().update(std::span<const hisn::BoundingBox>{&det, 1}, tmpOut);
+    expect(engine.activeTracks() == 1,
+           "ByteTracker confirms high-score detection immediately on frame 1 (POSITIVE_THRESHOLD=1)");
+    engine.processOverlayRgbaBuffer(rgbaDark, kW, kH, kStride, /*readingMode=*/true, /*forceSceneCut=*/true, packed, t);
+    expect(engine.activeTracks() == 0 && engine.tracker().shouldRunDetector(),
+           "processOverlayRgbaBuffer forceSceneCut resets active tracks and cadence");
+}
+
 } // namespace
 
 int main() {
@@ -555,6 +607,7 @@ int main() {
     testEngineCadenceAndLevel0Gate();
     testOverlayFramePipelineAndPacking();
     testPreprocessLayoutsClassMapAndFailClosed();
+    testProcessOverlayRgbaBuffer();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }
