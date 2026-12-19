@@ -1,0 +1,35 @@
+# Hard Negative Mining (HNM) Category Manifest (Hisn Phase 3)
+# Matches PRD.md section 3.c and ADR-0005.
+# Target sampling ratios sum to 1.0 across the 6 hard-negative categories.
+version: 1
+total_target_ratio: 1.0
+mining_policy:
+  include_in_eval_set: true
+  max_false_positive_rate_target: 0.02
+  privacy_note: Never store user screenshots or browsing content; use curated licensed/synthetic data only.
+
+categories:
+  - id: statues
+    ar_name: تماثيل
+    sampling_ratio: 0.18
+    description: Classical sculptures, museum statues, and stone/marble figurines.
+  - id: paintings
+    ar_name: لوحات فنية
+    sampling_ratio: 0.18
+    description: Historical, portrait, and non-explicit artistic paintings.
+  - id: children
+    ar_name: أطفال
+    sampling_ratio: 0.16
+    description: Safe everyday photos of children to avoid false-positive blurring.
+  - id: modest_loose_clothing
+    ar_name: ملابس واسعة ومحتشمة
+    sampling_ratio: 0.20
+    description: Modest, loose, or traditional clothing in varied lighting and skin-toned fabrics.
+  - id: scientific_diagrams
+    ar_name: صور ومخططات علمية
+    sampling_ratio: 0.14
+    description: Textbooks, medical/anatomy diagrams, charts, and educational graphics.
+  - id: skin_toned_text
+    ar_name: نصوص بألوان قريبة من البشرة
+    sampling_ratio: 0.14
+    description: Beige/peach/brown UI cards, banners, typography, and sand/wood backgrounds.
