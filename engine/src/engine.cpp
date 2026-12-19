@@ -200,6 +200,56 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
         outPacked);
 }
 
+void HisnEngine::resizeRgbaToRgb(std::span<const uint8_t> rgba,
+                                 uint32_t width,
+                                 uint32_t height,
+                                 uint32_t strideBytes,
+                                 uint32_t dstSide,
+                                 TensorLayout layout,
+                                 std::span<float> dstRgb) noexcept {
+    if (width == 0 || height == 0 || dstSide == 0 ||
+        strideBytes < static_cast<uint64_t>(width) * 4u) {
+        return;
+    }
+    const std::size_t plane = static_cast<std::size_t>(dstSide) * dstSide;
+    if (dstRgb.size() < plane * 3u) {
+        return;
+    }
+    if (layout == TensorLayout::Nhwc) {
+        for (uint32_t y = 0; y < dstSide; ++y) {
+            const uint32_t sy = static_cast<uint32_t>(
+                (static_cast<uint64_t>(y) * height) / dstSide);
+            const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * strideBytes;
+            const std::size_t dstRow = static_cast<std::size_t>(y) * dstSide * 3u;
+            for (uint32_t x = 0; x < dstSide; ++x) {
+                const uint32_t sx = static_cast<uint32_t>(
+                    (static_cast<uint64_t>(x) * width) / dstSide);
+                const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
+                const std::size_t dstIdx = dstRow + static_cast<std::size_t>(x) * 3u;
+                dstRgb[dstIdx + 0] = px[0] * (1.0f / 255.0f);
+                dstRgb[dstIdx + 1] = px[1] * (1.0f / 255.0f);
+                dstRgb[dstIdx + 2] = px[2] * (1.0f / 255.0f);
+            }
+        }
+    } else {
+        for (uint32_t y = 0; y < dstSide; ++y) {
+            const uint32_t sy = static_cast<uint32_t>(
+                (static_cast<uint64_t>(y) * height) / dstSide);
+            const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * strideBytes;
+            const std::size_t dstRow = static_cast<std::size_t>(y) * dstSide;
+            for (uint32_t x = 0; x < dstSide; ++x) {
+                const uint32_t sx = static_cast<uint32_t>(
+                    (static_cast<uint64_t>(x) * width) / dstSide);
+                const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
+                const std::size_t dstIdx = dstRow + x;
+                dstRgb[dstIdx] = px[0] * (1.0f / 255.0f);
+                dstRgb[plane + dstIdx] = px[1] * (1.0f / 255.0f);
+                dstRgb[2u * plane + dstIdx] = px[2] * (1.0f / 255.0f);
+            }
+        }
+    }
+}
+
 ImageEvalResult HisnEngine::evaluateRgbaImage(std::span<const uint8_t> rgba,
                                               uint32_t width,
                                               uint32_t height,
@@ -240,32 +290,25 @@ ImageEvalResult HisnEngine::evaluateRgbaImage(std::span<const uint8_t> rgba,
         return result;
     }
 
-    // Nearest-neighbor resize into pre-allocated normalized CHW RGB buffer [0..1]
-    // matching the loaded model's actual input size (never leave G/B channels uninitialized).
+    // Nearest-neighbor resize into pre-allocated normalized RGB buffer [0..1]
+    // matching the loaded model's actual input size and layout (CHW or NHWC).
     const uint32_t side = inference_.inputSize() > 0 ? inference_.inputSize()
                         : (config_.inputSize > 0 ? config_.inputSize : 320u);
     const std::size_t plane = static_cast<std::size_t>(side) * side;
-    if (evalInputRgb_.size() >= plane * 3u) {
-        for (uint32_t y = 0; y < side; ++y) {
-            const uint32_t sy = static_cast<uint32_t>(
-                (static_cast<uint64_t>(y) * height) / side);
-            const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * strideBytes;
-            const std::size_t dstRow = static_cast<std::size_t>(y) * side;
-            for (uint32_t x = 0; x < side; ++x) {
-                const uint32_t sx = static_cast<uint32_t>(
-                    (static_cast<uint64_t>(x) * width) / side);
-                const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
-                const std::size_t dstIdx = dstRow + x;
-                evalInputRgb_[dstIdx] = px[0] * (1.0f / 255.0f);
-                evalInputRgb_[plane + dstIdx] = px[1] * (1.0f / 255.0f);
-                evalInputRgb_[2u * plane + dstIdx] = px[2] * (1.0f / 255.0f);
-            }
-        }
-    }
+    resizeRgbaToRgb(rgba, width, height, strideBytes, side, inference_.inputLayout(), evalInputRgb_);
 
-    const std::size_t rawCount = inference_.infer(
+    const InferenceResult infRes = inference_.inferWithStatus(
         std::span<const float>(evalInputRgb_.data(), std::min(evalInputRgb_.size(), plane * 3u)),
         rawCandidates_);
+    if (infRes.status != InferenceStatus::Ok) {
+        // Fail-closed: never cache inference/quantization errors as SAFE.
+        result.status = ImageEvalStatus::UnverifiedBlur;
+        result.decisionMs = elapsedMs(tStart, Clock::now());
+        lastDecisionMs_ = result.decisionMs;
+        return result;
+    }
+
+    const std::size_t rawCount = infRes.count;
 
     std::size_t enabledCount = 0;
     for (std::size_t i = 0; i < rawCount; ++i) {

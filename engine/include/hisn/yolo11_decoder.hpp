@@ -17,10 +17,24 @@ struct Yolo11Params {
     std::size_t numClasses = 80;
     std::size_t numAnchors = 8400;
     float scoreThreshold = 0.25f;
+    bool anchorFirst = false; // false: [1, 4+C, A], true: [1, A, 4+C]
 };
 
-// Decodes channel-first YOLO11 output [4 + numClasses, numAnchors] into normalized
-// [0, 1] xyxy BoundingBox candidates without any heap allocation.
+// Maps a raw model class index into Hisn's ClassId taxonomy without modulo folding.
+// - numClasses == 6: direct 1:1 mapping into ClassId [0..5].
+// - numClasses == 80 (COCO-80): class 0 ("person") triggers blur; non-human classes ignored.
+// Returns false when the raw class should be ignored.
+bool mapRawClassToHisn(std::size_t rawClass, std::size_t numClasses, ClassId& outClass) noexcept;
+
+// HaramBlur 5-class NSFW classifier delta rule:
+// probs order: [Drawing, Hentai, Neutral, Porn, Sexy].
+// Returns true (blur) when highest NSFW delta > highest SFW delta, or if probs is malformed.
+bool evaluateNsfw5ClassProbs(std::span<const float> probs,
+                             float strictness = 0.5f,
+                             bool isVideo = false) noexcept;
+
+// Decodes YOLO11 output ([4 + numClasses, numAnchors] or [numAnchors, 4 + numClasses])
+// into normalized [0, 1] xyxy BoundingBox candidates without any heap allocation.
 std::size_t decodeYolo11Output(std::span<const float> outputTensor,
                                const Yolo11Params& params,
                                std::span<BoundingBox> outCandidates) noexcept;

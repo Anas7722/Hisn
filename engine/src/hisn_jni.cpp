@@ -368,8 +368,10 @@ Java_com_hisn_app_HisnNative_nativeProcessOverlayHardwareBuffer(JNIEnv* env,
         (desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY)) != 0;
 
     if (cpuReadable && desc.format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
+        const uint64_t lockFlags =
+            desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY);
         void* vaddr = nullptr;
-        if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &vaddr) == 0 &&
+        if (AHardwareBuffer_lock(ahb, lockFlags, -1, nullptr, &vaddr) == 0 &&
             vaddr != nullptr) {
             const auto* src = static_cast<const uint8_t*>(vaddr);
             const std::size_t strideBytes = static_cast<std::size_t>(desc.stride) * 4u;
