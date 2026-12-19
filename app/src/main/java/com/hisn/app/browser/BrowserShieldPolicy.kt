@@ -82,7 +82,7 @@ object BrowserShieldPolicy {
         val extraVideoRule = if (readingMode) "opacity:0.15 !important;" else ""
         return """
             (function(){
-              var css='img:not([data-hisn="safe"]):not([data-hisn="skip"]),video:not([data-hisn="safe"]),[data-hisn-bg="blur"]{filter:blur(${radius}px) grayscale(100%) !important;transition:filter 100ms ease !important;${extraVideoRule}}';
+              var css='img:not([data-hisn="safe"]):not([data-hisn="skip"]),video:not([data-hisn="safe"]),[data-hisn-bg="blur"]{filter:blur(${radius}px) grayscale(100%) !important;image-rendering:pixelated !important;transition:filter 100ms ease !important;${extraVideoRule}}';
               var s=document.getElementById('hisn-shield-style');
               if(!s){
                 s=document.createElement('style');

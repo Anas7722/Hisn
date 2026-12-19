@@ -8,9 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -327,29 +325,22 @@ class HisnOverlayService : Service() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
-        val density = resources.displayMetrics.density
-        val cornerRadiusPx = 12f * density
-        val strokeWidthPx = (1f * density).toInt().coerceAtLeast(1)
-
         // Force LTR coordinate space regardless of device RTL locale (e.g. ar_MA) so
         // translationX = r.left always maps directly from the physical left screen edge.
         val root = FrameLayout(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
+        val pixelShield = getDrawable(R.drawable.hisn_pixel_shield)
         blurViews.clear()
         for (i in 0 until OVERLAY_POOL_SIZE) {
             val view = View(this).apply {
                 visibility = View.GONE
                 pivotX = 0f
                 pivotY = 0f
-                // High-opacity frosted dark privacy shield with subtle border so detected
-                // regions are unmistakably obscured over underlying apps (e.g. YouTube).
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = cornerRadiusPx
-                    setColor(Color.parseColor("#EB12161C"))
-                    setStroke(strokeWidthPx, Color.parseColor("#55FFFFFF"))
-                }
+                // Hardware-accelerated vector mosaic shield (zero Bitmap, zero Canvas,
+                // zero per-frame allocation) reused across the fixed pool.
+                background = pixelShield?.constantState?.newDrawable(resources)?.mutate()
+                    ?: pixelShield
             }
             val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX).apply {
                 gravity = Gravity.TOP or Gravity.LEFT
