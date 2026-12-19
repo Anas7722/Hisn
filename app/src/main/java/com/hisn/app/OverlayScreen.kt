@@ -42,6 +42,8 @@ fun OverlayScreen() {
     val context = LocalContext.current
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var a11yConnected by remember { mutableStateOf(HisnAccessibilityOverlayService.activeInstance != null) }
+    var usingA11yOverlay by remember { mutableStateOf(HisnOverlayService.usingAccessibilityOverlay) }
     var isRunning by remember { mutableStateOf(HisnOverlayService.running) }
     var readingMode by remember { mutableStateOf(HisnOverlayService.readingMode) }
     var lastError by remember { mutableStateOf(HisnOverlayService.lastError) }
@@ -60,6 +62,8 @@ fun OverlayScreen() {
     LaunchedEffect(Unit) {
         while (true) {
             hasOverlayPermission = Settings.canDrawOverlays(context)
+            a11yConnected = HisnAccessibilityOverlayService.activeInstance != null
+            usingA11yOverlay = HisnOverlayService.usingAccessibilityOverlay
             isRunning = HisnOverlayService.running
             readingMode = HisnOverlayService.readingMode
             lastError = HisnOverlayService.lastError
@@ -124,6 +128,37 @@ fun OverlayScreen() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("منح إذن العرض فوق التطبيقات")
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val opacityBadge = if (usingA11yOverlay || a11yConnected) {
+                    "طبقة التعتيم الكامل (\u2066100%\u2069): مفعّلة"
+                } else {
+                    "طبقة التعتيم الكامل (\u2066100%\u2069): احتياطي (حد أقصى \u20660.8\u2069)"
+                }
+                Text(
+                    text = opacityBadge,
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    text = "تُستخدم حصراً لرفع تعتيم درع البكسلات إلى 100% دون قراءة أي نصوص أو محتوى من الشاشة.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (a11yConnected) "إعدادات إمكانية الوصول (مفعّل)" else "تفعيل التعتيم الكامل 100% (إمكانية الوصول)"
+                    )
+                }
             }
         }
 

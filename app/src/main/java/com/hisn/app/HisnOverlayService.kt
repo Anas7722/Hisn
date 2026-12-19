@@ -186,9 +186,11 @@ class HisnOverlayService : Service() {
             mediaProjection = projection
             projection.registerCallback(projectionCallback, mainHandler)
 
-            if (Settings.canDrawOverlays(this)) {
+            val a11yWm = HisnAccessibilityOverlayService.activeInstance?.windowManagerOrNull()
+            if (a11yWm != null || Settings.canDrawOverlays(this)) {
                 setupOverlayPool(screenW, screenH)
             } else {
+                usingAccessibilityOverlay = false
                 lastError = "إذن العرض فوق التطبيقات غير ممنوح (سيعمل التحليل بدون رسم الطمس)"
             }
 
@@ -338,8 +340,11 @@ class HisnOverlayService : Service() {
     }
 
     private fun setupOverlayPool(screenW: Int, screenH: Int) {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val a11yWm = HisnAccessibilityOverlayService.activeInstance?.windowManagerOrNull()
+        val useA11y = a11yWm != null
+        val wm = a11yWm ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
         windowManager = wm
+        usingAccessibilityOverlay = useA11y
 
         // Force LTR coordinate space regardless of device RTL locale (e.g. ar_MA) so
         // translationX = r.left always maps directly from the physical left screen edge.
@@ -387,10 +392,16 @@ class HisnOverlayService : Service() {
             blurViews.add(view)
         }
 
+        val windowType = if (useA11y) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+
         val params = WindowManager.LayoutParams(
             screenW,
             screenH,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -398,10 +409,26 @@ class HisnOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
+            alpha = 1f
         }
 
-        wm.addView(root, params)
-        overlayRoot = root
+        try {
+            wm.addView(root, params)
+            overlayRoot = root
+        } catch (t: Throwable) {
+            if (useA11y && Settings.canDrawOverlays(this)) {
+                // Fall back gracefully if the AccessibilityService disconnected mid-attach.
+                val fallbackWm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                windowManager = fallbackWm
+                usingAccessibilityOverlay = false
+                params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                fallbackWm.addView(root, params)
+                overlayRoot = root
+            } else {
+                usingAccessibilityOverlay = false
+                throw t
+            }
+        }
     }
 
     private fun updateOverlayPool(screenW: Int, screenH: Int) {
@@ -540,6 +567,7 @@ class HisnOverlayService : Service() {
 
         activeBoxes = 0
         activeTracks = 0
+        usingAccessibilityOverlay = false
         super.onDestroy()
     }
 
@@ -565,6 +593,7 @@ class HisnOverlayService : Service() {
         private const val BOX_BUFFER_SIZE = HisnNative.MAX_OVERLAY_BOXES * HisnNative.OVERLAY_BOX_STRIDE
 
         @Volatile var running: Boolean = false
+        @Volatile var usingAccessibilityOverlay: Boolean = false
         @Volatile var readingMode: Boolean = false
         @Volatile var lastError: String? = null
         @Volatile var statusNote: String? = null
