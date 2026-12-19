@@ -8,6 +8,23 @@
 
 namespace hisn {
 
+enum class TensorLayout : uint8_t {
+    Chw = 0,  // [1, 3, H, W]
+    Nhwc = 1  // [1, H, W, 3]
+};
+
+enum class InferenceStatus : uint8_t {
+    Ok = 0,
+    Error = 1,
+    NotLoaded = 2,
+    UnsupportedOutput = 3
+};
+
+struct InferenceResult {
+    std::size_t count = 0;
+    InferenceStatus status = InferenceStatus::NotLoaded;
+};
+
 struct FallbackPolicy {
     bool allowNpuQnn = true;
     bool allowNpuNeuroPilot = true;
@@ -35,14 +52,20 @@ public:
 
     void unload() noexcept;
 
-    // Executes inference on a tightly packed NHWC RGB buffer [0..1] or INT8 quantized buffer.
-    // Writes raw candidate boxes into `outCandidates` without allocating memory.
+    // Executes inference on an RGB float32 [0..1] buffer matching `inputLayout()`.
+    // Returns explicit status so callers never treat inference/quantization errors as "safe".
+    InferenceResult inferWithStatus(std::span<const float> inputRgb,
+                                    std::span<BoundingBox> outCandidates) noexcept;
+
+    // Convenience wrapper preserving the existing API.
     size_t infer(std::span<const float> inputRgb,
                  std::span<BoundingBox> outCandidates) noexcept;
 
     InferenceBackend activeBackend() const noexcept { return activeBackend_; }
     bool isLoaded() const noexcept { return loaded_; }
     uint32_t inputSize() const noexcept { return inputSize_; }
+    TensorLayout inputLayout() const noexcept { return inputLayout_; }
+    bool isChw() const noexcept { return inputLayout_ == TensorLayout::Chw; }
     static bool hasLiteRtRuntime() noexcept;
 
 private:
@@ -50,6 +73,7 @@ private:
 
     InferenceBackend activeBackend_ = InferenceBackend::None;
     uint32_t inputSize_ = 320;
+    TensorLayout inputLayout_ = TensorLayout::Chw;
     bool loaded_ = false;
     void* nativeHandle_ = nullptr; // opaque LiteRT interpreter handle
 };

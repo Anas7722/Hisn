@@ -27,6 +27,7 @@ struct LiteRtState {
     std::size_t outputBytes = 0;
     std::size_t numAnchors = 8400;
     std::size_t numClasses = 80;
+    bool outputAnchorFirst = false;
 };
 
 std::size_t elementByteSize(int elemType) noexcept {
@@ -99,9 +100,11 @@ InferenceEngine::~InferenceEngine() {
 InferenceEngine::InferenceEngine(InferenceEngine&& other) noexcept
     : activeBackend_(other.activeBackend_),
       inputSize_(other.inputSize_),
+      inputLayout_(other.inputLayout_),
       loaded_(other.loaded_),
       nativeHandle_(other.nativeHandle_) {
     other.activeBackend_ = InferenceBackend::None;
+    other.inputLayout_ = TensorLayout::Chw;
     other.loaded_ = false;
     other.nativeHandle_ = nullptr;
 }
@@ -111,9 +114,11 @@ InferenceEngine& InferenceEngine::operator=(InferenceEngine&& other) noexcept {
         unload();
         activeBackend_ = other.activeBackend_;
         inputSize_ = other.inputSize_;
+        inputLayout_ = other.inputLayout_;
         loaded_ = other.loaded_;
         nativeHandle_ = other.nativeHandle_;
         other.activeBackend_ = InferenceBackend::None;
+        other.inputLayout_ = TensorLayout::Chw;
         other.loaded_ = false;
         other.nativeHandle_ = nullptr;
     }
@@ -222,16 +227,27 @@ bool InferenceEngine::tryBackend(InferenceBackend backend,
         const int32_t d3 = state->inputType.layout.dimensions[3];
         if (d1 == 3 && d2 > 0) {
             inputSize_ = static_cast<uint32_t>(d2);
+            inputLayout_ = TensorLayout::Chw;
         } else if (d3 == 3 && d1 > 0) {
             inputSize_ = static_cast<uint32_t>(d1);
+            inputLayout_ = TensorLayout::Nhwc;
         }
     }
 
-    if (state->outputType.layout.rank == 3 &&
-        state->outputType.layout.dimensions[1] > 4 &&
-        state->outputType.layout.dimensions[2] > 0) {
-        state->numClasses = static_cast<std::size_t>(state->outputType.layout.dimensions[1] - 4);
-        state->numAnchors = static_cast<std::size_t>(state->outputType.layout.dimensions[2]);
+    if (state->outputType.layout.rank == 3) {
+        const int32_t d1 = state->outputType.layout.dimensions[1];
+        const int32_t d2 = state->outputType.layout.dimensions[2];
+        if (d1 > 4 && d2 > 0 && d1 <= d2) {
+            // Channel-first [1, 4+C, A]
+            state->outputAnchorFirst = false;
+            state->numClasses = static_cast<std::size_t>(d1 - 4);
+            state->numAnchors = static_cast<std::size_t>(d2);
+        } else if (d2 > 4 && d1 > 0 && d2 < d1) {
+            // Anchor-first [1, A, 4+C]
+            state->outputAnchorFirst = true;
+            state->numAnchors = static_cast<std::size_t>(d1);
+            state->numClasses = static_cast<std::size_t>(d2 - 4);
+        }
     }
 
     LiteRtTensorBufferRequirements inReq = nullptr;
@@ -277,10 +293,10 @@ void InferenceEngine::unload() noexcept {
     activeBackend_ = InferenceBackend::None;
 }
 
-size_t InferenceEngine::infer(std::span<const float> inputRgb,
-                              std::span<BoundingBox> outCandidates) noexcept {
+InferenceResult InferenceEngine::inferWithStatus(std::span<const float> inputRgb,
+                                                  std::span<BoundingBox> outCandidates) noexcept {
     if (!loaded_) {
-        return 0;
+        return {0, InferenceStatus::NotLoaded};
     }
 #ifdef HISN_HAS_LITERT
     auto* state = static_cast<LiteRtState*>(nativeHandle_);
@@ -292,7 +308,7 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
         if (LiteRtLockTensorBuffer(state->inputBuf, &inPtr, HISN_LITERT_LOCK_WRITE) != HISN_LITERT_STATUS_OK ||
             inPtr == nullptr) {
             std::fprintf(stderr, "[Hisn] LiteRtLockTensorBuffer(WRITE) failed\n");
-            return 0;
+            return {0, InferenceStatus::Error};
         }
         if (state->inputType.element_type == HISN_LITERT_ELEM_FLOAT32) {
             const std::size_t copyBytes = std::min(state->inputBytes, inputRgb.size() * sizeof(float));
@@ -317,24 +333,25 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
         } else {
             std::fprintf(stderr, "[Hisn] Unsupported input tensor element_type=%d\n", state->inputType.element_type);
             LiteRtUnlockTensorBuffer(state->inputBuf);
-            return 0;
+            return {0, InferenceStatus::Error};
         }
         LiteRtUnlockTensorBuffer(state->inputBuf);
     }
 
     if (LiteRtRunCompiledModel(state->compiledModel, 0, 1, &state->inputBuf, 1, &state->outputBuf) !=
         HISN_LITERT_STATUS_OK) {
-        return 0;
+        return {0, InferenceStatus::Error};
     }
 
     if (state->outputType.element_type != HISN_LITERT_ELEM_FLOAT32) {
-        return 0;
+        std::fprintf(stderr, "[Hisn] Unsupported output tensor element_type=%d\n", state->outputType.element_type);
+        return {0, InferenceStatus::UnsupportedOutput};
     }
 
     void* outPtr = nullptr;
     if (LiteRtLockTensorBuffer(state->outputBuf, &outPtr, HISN_LITERT_LOCK_READ) != HISN_LITERT_STATUS_OK ||
         outPtr == nullptr) {
-        return 0;
+        return {0, InferenceStatus::Error};
     }
 
     Yolo11Params params{};
@@ -343,6 +360,7 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
     params.numClasses = state->numClasses;
     params.numAnchors = state->numAnchors;
     params.scoreThreshold = 0.25f;
+    params.anchorFirst = state->outputAnchorFirst;
 
     const std::size_t floatCount = state->outputBytes / sizeof(float);
     const std::size_t decoded = decodeYolo11Output(
@@ -351,12 +369,18 @@ size_t InferenceEngine::infer(std::span<const float> inputRgb,
         outCandidates);
 
     LiteRtUnlockTensorBuffer(state->outputBuf);
-    return decoded;
+    return {decoded, InferenceStatus::Ok};
 #else
     (void)inputRgb;
     (void)outCandidates;
-    return 0;
+    return {0, InferenceStatus::Error};
 #endif
+}
+
+size_t InferenceEngine::infer(std::span<const float> inputRgb,
+                              std::span<BoundingBox> outCandidates) noexcept {
+    const InferenceResult res = inferWithStatus(inputRgb, outCandidates);
+    return res.status == InferenceStatus::Ok ? res.count : 0;
 }
 
 } // namespace hisn

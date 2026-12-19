@@ -64,6 +64,16 @@ public:
     static std::size_t packTrackedBoxes(std::span<const TrackedBox> tracks,
                                         std::span<float> outPacked) noexcept;
 
+    // Resizes RGBA8 pixels into normalized float32 [0..1] RGB buffer matching `layout`
+    // (CHW [3, dstSide, dstSide] or NHWC [dstSide, dstSide, 3]). Zero allocations.
+    static void resizeRgbaToRgb(std::span<const uint8_t> rgba,
+                                uint32_t width,
+                                uint32_t height,
+                                uint32_t strideBytes,
+                                uint32_t dstSide,
+                                TensorLayout layout,
+                                std::span<float> dstRgb) noexcept;
+
     float lastDecisionMs() const noexcept { return lastDecisionMs_; }
 
     InferenceBackend activeBackend() const noexcept { return inference_.activeBackend(); }

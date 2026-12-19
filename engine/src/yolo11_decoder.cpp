@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -36,6 +37,52 @@ std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
     const std::size_t classes = params.numClasses;
     const std::size_t maxOut = outCandidates.size();
     const float threshold = params.scoreThreshold;
+
+    if (params.anchorFirst) {
+        std::size_t written = 0;
+        for (std::size_t a = 0; a < anchors && written < maxOut; ++a) {
+            const float* row = base + a * numChannels;
+            float bestScore = threshold;
+            uint16_t bestClass = 0xFFFFu;
+            for (std::size_t c = 0; c < classes; ++c) {
+                const float s = row[4 + c];
+                if (s >= bestScore) {
+                    bestScore = s;
+                    bestClass = static_cast<uint16_t>(c);
+                }
+            }
+            if (bestClass == 0xFFFFu) {
+                continue;
+            }
+            ClassId mapped = ClassId::ExposedArea;
+            if (!mapRawClassToHisn(bestClass, classes, mapped)) {
+                continue;
+            }
+            const float cx = row[0];
+            const float cy = row[1];
+            const float w  = row[2];
+            const float h  = row[3];
+            const bool pixelCoords = (cx > 1.5f || cy > 1.5f || w > 1.5f || h > 1.5f);
+            const float sx = pixelCoords ? invW : 1.0f;
+            const float sy = pixelCoords ? invH : 1.0f;
+            const float x1 = std::clamp((cx - 0.5f * w) * sx, 0.0f, 1.0f);
+            const float y1 = std::clamp((cy - 0.5f * h) * sy, 0.0f, 1.0f);
+            const float x2 = std::clamp((cx + 0.5f * w) * sx, 0.0f, 1.0f);
+            const float y2 = std::clamp((cy + 0.5f * h) * sy, 0.0f, 1.0f);
+            if (x2 <= x1 || y2 <= y1) {
+                continue;
+            }
+            outCandidates[written++] = BoundingBox{
+                .x1 = x1,
+                .y1 = y1,
+                .x2 = x2,
+                .y2 = y2,
+                .score = bestScore,
+                .classId = mapped
+            };
+        }
+        return written;
+    }
 
     // Process anchors in small stack-allocated blocks to turn the [84, 8400]
     // channel-first layout into sequential L1-cache reads instead of 33 KB strided misses.
@@ -130,13 +177,18 @@ std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
                 continue;
             }
 
+            ClassId mapped = ClassId::ExposedArea;
+            if (!mapRawClassToHisn(bestClass[k], classes, mapped)) {
+                continue;
+            }
+
             outCandidates[written++] = BoundingBox{
                 .x1 = x1,
                 .y1 = y1,
                 .x2 = x2,
                 .y2 = y2,
                 .score = bestScore[k],
-                .classId = static_cast<ClassId>(bestClass[k] % static_cast<std::size_t>(ClassId::Count))
+                .classId = mapped
             };
         }
     }
@@ -145,6 +197,60 @@ std::size_t decodeYolo11Impl(std::span<const float> outputTensor,
 }
 
 } // namespace
+
+bool mapRawClassToHisn(std::size_t rawClass, std::size_t numClasses, ClassId& outClass) noexcept {
+    if (numClasses == static_cast<std::size_t>(ClassId::Count)) {
+        if (rawClass < static_cast<std::size_t>(ClassId::Count)) {
+            outClass = static_cast<ClassId>(rawClass);
+            return true;
+        }
+        return false;
+    }
+    if (numClasses == 80) {
+        // COCO-80 prototype: class 0 is "person". Never fold non-human classes modulo 6.
+        if (rawClass == 0) {
+            outClass = ClassId::FemaleFace;
+            return true;
+        }
+        return false;
+    }
+    if (rawClass < static_cast<std::size_t>(ClassId::Count)) {
+        outClass = static_cast<ClassId>(rawClass);
+        return true;
+    }
+    return false;
+}
+
+bool evaluateNsfw5ClassProbs(std::span<const float> probs,
+                             float strictness,
+                             bool isVideo) noexcept {
+    // HaramBlur 5-class order: [0: Drawing, 1: Hentai, 2: Neutral, 3: Porn, 4: Sexy].
+    // Fail-closed on malformed probability vectors.
+    if (probs.size() < 5) {
+        return true;
+    }
+    for (std::size_t i = 0; i < 5; ++i) {
+        if (!std::isfinite(probs[i])) {
+            return true;
+        }
+    }
+
+    const float clampedStrictness = std::clamp(strictness, 0.0f, 1.0f);
+    const float factor = std::clamp(clampedStrictness * (isVideo ? 0.75f : 1.0f), 0.0f, 1.0f);
+
+    const float drawingThresh = 0.5f;
+    const float hentaiThresh = 0.5f + (1.0f - factor) * 0.5f;
+    const float neutralThresh = 0.5f + factor * 0.5f;
+    const float pornThresh = 0.1f + (1.0f - factor) * 0.4f;
+    const float sexyThresh = 0.1f + (1.0f - factor) * 0.4f;
+
+    const float highestSfwDelta = std::max(probs[0] - drawingThresh, probs[2] - neutralThresh);
+    const float highestNsfwDelta = std::max(
+        probs[1] - hentaiThresh,
+        std::max(probs[3] - pornThresh, probs[4] - sexyThresh));
+
+    return highestNsfwDelta > highestSfwDelta;
+}
 
 std::size_t decodeYolo11Output(std::span<const float> outputTensor,
                                const Yolo11Params& params,

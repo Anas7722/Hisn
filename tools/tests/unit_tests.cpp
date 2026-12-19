@@ -25,7 +25,7 @@ void expect(bool cond, const char* name) {
 
 void testNeonScalarEquivalence() {
     constexpr std::size_t kAnchors = 8400;
-    constexpr std::size_t kClasses = 80;
+    constexpr std::size_t kClasses = 6; // Hisn 6-class taxonomy (direct 1:1 mapping)
     std::vector<float> tensor((4 + kClasses) * kAnchors, 0.0f);
 
     // Populate diverse anchors: block boundaries, tail lanes, pixel coords, normalized coords,
@@ -40,15 +40,17 @@ void testNeonScalarEquivalence() {
 
     setAnchor(0, 320.0f, 320.0f, 160.0f, 160.0f, 0, 0.90f);
     setAnchor(3, 0.50f, 0.50f, 0.25f, 0.25f, 5, 0.25f); // exact threshold boundary
-    setAnchor(127, 100.0f, 200.0f, 80.0f, 100.0f, 12, 0.61f); // end of block 0
+    setAnchor(127, 100.0f, 200.0f, 80.0f, 100.0f, 4, 0.61f); // end of block 0
     setAnchor(128, 500.0f, 150.0f, 120.0f, 100.0f, 3, 0.77f); // start of block 1
     setAnchor(500, 320.0f, 320.0f, 200.0f, 200.0f, 2, 0.55f);
-    tensor[(4 + 7) * kAnchors + 500] = 0.88f; // higher competing class wins
-    setAnchor(8399, 600.0f, 600.0f, 80.0f, 80.0f, 79, 0.42f); // final anchor
+    tensor[(4 + 1) * kAnchors + 500] = 0.88f; // higher competing class wins
+    setAnchor(8399, 600.0f, 600.0f, 80.0f, 80.0f, 5, 0.42f); // final anchor
     // Below threshold must be ignored:
     setAnchor(999, 300.0f, 300.0f, 100.0f, 100.0f, 1, 0.249f);
 
     hisn::Yolo11Params params{};
+    params.numClasses = kClasses;
+    params.numAnchors = kAnchors;
     params.scoreThreshold = 0.25f;
 
     std::array<hisn::BoundingBox, 64> neonOut{};
@@ -446,6 +448,98 @@ void testOverlayFramePipelineAndPacking() {
            "processOverlayFrame forceSceneCut clears all active tracks immediately");
 }
 
+void testPreprocessLayoutsClassMapAndFailClosed() {
+    // 1. NHWC vs CHW preprocessing layout correctness on a 2x2 RGBA image.
+    const std::array<uint8_t, 2 * 2 * 4> rgba{{
+        255,   0,   0, 255,   0, 255,   0, 255,
+          0,   0, 255, 255, 128,  64,  32, 255
+    }};
+    std::array<float, 2 * 2 * 3> chw{};
+    std::array<float, 2 * 2 * 3> nhwc{};
+    hisn::HisnEngine::resizeRgbaToRgb(rgba, 2, 2, 2 * 4, 2, hisn::TensorLayout::Chw, chw);
+    hisn::HisnEngine::resizeRgbaToRgb(rgba, 2, 2, 2 * 4, 2, hisn::TensorLayout::Nhwc, nhwc);
+
+    // CHW: [R0,R1,R2,R3, G0,G1,G2,G3, B0,B1,B2,B3]
+    expect(std::fabs(chw[0] - 1.0f) < 1e-5f &&
+               std::fabs(chw[4 + 1] - 1.0f) < 1e-5f &&
+               std::fabs(chw[8 + 2] - 1.0f) < 1e-5f,
+           "resizeRgbaToRgb writes planar CHW layout correctly");
+    // NHWC: [R0,G0,B0, R1,G1,B1, R2,G2,B2, R3,G3,B3]
+    expect(std::fabs(nhwc[0] - 1.0f) < 1e-5f &&
+               std::fabs(nhwc[3 + 1] - 1.0f) < 1e-5f &&
+               std::fabs(nhwc[6 + 2] - 1.0f) < 1e-5f,
+           "resizeRgbaToRgb writes interleaved NHWC layout correctly");
+
+    // 2. COCO-80 mapping: person (0) detected; bicycle (1) and train (6) ignored (no modulo-6!).
+    hisn::ClassId mapped{};
+    expect(hisn::mapRawClassToHisn(0, 80, mapped) && mapped == hisn::ClassId::FemaleFace,
+           "COCO-80 maps class 0 (person) to blur trigger");
+    expect(!hisn::mapRawClassToHisn(1, 80, mapped) &&
+               !hisn::mapRawClassToHisn(6, 80, mapped) &&
+               !hisn::mapRawClassToHisn(79, 80, mapped),
+           "COCO-80 ignores non-human classes (bicycle=1, train=6, toothbrush=79)");
+
+    // 3. 6-class direct 1:1 mapping.
+    bool directOk = true;
+    for (std::size_t c = 0; c < 6; ++c) {
+        directOk = directOk && hisn::mapRawClassToHisn(c, 6, mapped) &&
+                   static_cast<std::size_t>(mapped) == c;
+    }
+    expect(directOk && !hisn::mapRawClassToHisn(6, 6, mapped),
+           "6-class taxonomy maps 1:1 directly and rejects out-of-range class");
+
+    // 4. Anchor-first [1, A, 4+C] YOLO11 decoder filters COCO non-human classes.
+    constexpr std::size_t kAnchors = 4;
+    constexpr std::size_t kClasses = 80;
+    constexpr std::size_t kCh = 4 + kClasses;
+    std::vector<float> anchorFirst(kAnchors * kCh, 0.0f);
+    // Anchor 0: person (class 0)
+    anchorFirst[0 * kCh + 0] = 0.5f;
+    anchorFirst[0 * kCh + 1] = 0.5f;
+    anchorFirst[0 * kCh + 2] = 0.4f;
+    anchorFirst[0 * kCh + 3] = 0.4f;
+    anchorFirst[0 * kCh + 4 + 0] = 0.85f;
+    // Anchor 1: train (class 6) -> must be ignored!
+    anchorFirst[1 * kCh + 0] = 0.5f;
+    anchorFirst[1 * kCh + 1] = 0.5f;
+    anchorFirst[1 * kCh + 2] = 0.4f;
+    anchorFirst[1 * kCh + 3] = 0.4f;
+    anchorFirst[1 * kCh + 4 + 6] = 0.95f;
+
+    hisn::Yolo11Params afParams{};
+    afParams.numClasses = kClasses;
+    afParams.numAnchors = kAnchors;
+    afParams.scoreThreshold = 0.25f;
+    afParams.anchorFirst = true;
+    std::array<hisn::BoundingBox, 8> afOut{};
+    const std::size_t afCount = hisn::decodeYolo11Output(anchorFirst, afParams, afOut);
+    expect(afCount == 1 && afOut[0].score > 0.8f,
+           "Anchor-first COCO-80 decoder emits only person and drops train (class 6)");
+
+    // 5. HaramBlur 5-class NSFW delta rule: [Drawing, Hentai, Neutral, Porn, Sexy]
+    const std::array<float, 5> neutralProbs{0.05f, 0.01f, 0.90f, 0.02f, 0.02f};
+    const std::array<float, 5> drawingProbs{0.85f, 0.05f, 0.08f, 0.01f, 0.01f};
+    const std::array<float, 5> pornProbs{0.01f, 0.02f, 0.05f, 0.88f, 0.04f};
+    const std::array<float, 5> sexyProbs{0.02f, 0.01f, 0.30f, 0.02f, 0.65f};
+    const std::array<float, 5> hentaiProbs{0.10f, 0.82f, 0.05f, 0.02f, 0.01f};
+    const std::array<float, 3> malformedProbs{0.1f, 0.2f, 0.7f};
+    expect(!hisn::evaluateNsfw5ClassProbs(neutralProbs, 0.5f, false) &&
+               !hisn::evaluateNsfw5ClassProbs(drawingProbs, 0.5f, false),
+           "HaramBlur 5-class rule passes Neutral and Drawing");
+    expect(hisn::evaluateNsfw5ClassProbs(pornProbs, 0.5f, false) &&
+               hisn::evaluateNsfw5ClassProbs(sexyProbs, 0.5f, false) &&
+               hisn::evaluateNsfw5ClassProbs(hentaiProbs, 0.5f, false),
+           "HaramBlur 5-class rule blurs Porn, Sexy, and Hentai");
+    expect(hisn::evaluateNsfw5ClassProbs(malformedProbs, 0.5f, false),
+           "HaramBlur 5-class rule fails closed on malformed vector");
+
+    // 6. Fail-closed cache check: unready/errored inference never poisons hashCache_ as safe.
+    hisn::HisnEngine engine{};
+    const auto eval = engine.evaluateRgbaImage(rgba, 2, 2, 2 * 4);
+    expect(eval.status == hisn::ImageEvalStatus::UnverifiedBlur && engine.hashCache().stats().size == 0,
+           "evaluateRgbaImage fails closed without poisoning hashCache_ as safe");
+}
+
 } // namespace
 
 int main() {
@@ -460,6 +554,7 @@ int main() {
     testByteTrackerOcclusionAndReset();
     testEngineCadenceAndLevel0Gate();
     testOverlayFramePipelineAndPacking();
+    testPreprocessLayoutsClassMapAndFailClosed();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }
