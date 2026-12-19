@@ -7,6 +7,10 @@ input:
   width: 320
   height: 320
   supported_sizes: [320, 416]
+  # Optional portrait [height, width] resolutions matching vertical smartphone feeds (ADR-0007).
+  tall_inputs:
+    - [640, 320]
+    - [416, 192]
   color_format: RGB
   normalization: zero_to_one
 

@@ -226,6 +226,20 @@ def validate_distill_qat_config(config: dict[str, Any]) -> list[str]:
         height = inp.get("height")
         if width not in (320, 416) or height not in (320, 416) or width != height:
             errors.append("input width/height must be matching 320x320 or 416x416.")
+        tall_inputs = inp.get("tall_inputs")
+        if tall_inputs is not None:
+            if not isinstance(tall_inputs, list) or not tall_inputs:
+                errors.append("input.tall_inputs must be a non-empty list of [height, width] pairs.")
+            else:
+                for idx, pair in enumerate(tall_inputs):
+                    if (
+                        not isinstance(pair, (list, tuple))
+                        or len(pair) != 2
+                        or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in pair)
+                    ):
+                        errors.append(
+                            f"input.tall_inputs[{idx}] must be a positive [height, width] integer pair."
+                        )
 
     kd = config.get("distillation")
     if not isinstance(kd, dict):
