@@ -42,6 +42,7 @@ public:
 
     InferenceBackend activeBackend() const noexcept { return activeBackend_; }
     bool isLoaded() const noexcept { return loaded_; }
+    uint32_t inputSize() const noexcept { return inputSize_; }
     static bool hasLiteRtRuntime() noexcept;
 
 private:
