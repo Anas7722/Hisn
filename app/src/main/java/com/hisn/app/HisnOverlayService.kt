@@ -331,7 +331,11 @@ class HisnOverlayService : Service() {
         val cornerRadiusPx = 12f * density
         val strokeWidthPx = (1f * density).toInt().coerceAtLeast(1)
 
-        val root = FrameLayout(this)
+        // Force LTR coordinate space regardless of device RTL locale (e.g. ar_MA) so
+        // translationX = r.left always maps directly from the physical left screen edge.
+        val root = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
         blurViews.clear()
         for (i in 0 until OVERLAY_POOL_SIZE) {
             val view = View(this).apply {
@@ -347,7 +351,9 @@ class HisnOverlayService : Service() {
                     setStroke(strokeWidthPx, Color.parseColor("#55FFFFFF"))
                 }
             }
-            val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX)
+            val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
+            }
             root.addView(view, lp)
             blurViews.add(view)
         }
@@ -362,7 +368,7 @@ class HisnOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
         }
 
         wm.addView(root, params)
