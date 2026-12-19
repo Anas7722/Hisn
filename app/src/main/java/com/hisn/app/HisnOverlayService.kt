@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -51,10 +53,13 @@ class HisnOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayRoot: FrameLayout? = null
     private val blurViews = ArrayList<View>(OVERLAY_POOL_SIZE)
+    private val mosaicCellsPool = ArrayList<Array<ColorDrawable>>(OVERLAY_POOL_SIZE)
 
     private var nativeEngine: HisnNative? = null
     private val packedBoxes = FloatArray(BOX_BUFFER_SIZE)
+    private val mosaicColors = IntArray(HisnNative.MAX_OVERLAY_BOXES * HisnNative.MOSAIC_CELLS)
     private val uiSnapshotBoxes = FloatArray(BOX_BUFFER_SIZE)
+    private val uiSnapshotColors = IntArray(OVERLAY_POOL_SIZE * HisnNative.MOSAIC_CELLS)
     private var uiSnapshotCount = 0
     private val uiSnapshotLock = Any()
 
@@ -271,13 +276,14 @@ class HisnOverlayService : Service() {
                         }
                         val forceCut = pendingSceneCut
                         pendingSceneCut = false
-                        boxCount = engine.processOverlayHardwareBuffer(
+                        boxCount = engine.processOverlayHardwareBufferWithMosaic(
                             buffer = hb,
                             width = image.width,
                             height = image.height,
                             readingMode = readingMode,
                             forceSceneCut = forceCut,
-                            outBoxes = packedBoxes
+                            outBoxes = packedBoxes,
+                            outMosaicArgb = mosaicColors
                         )
                         detectorRuns = engine.overlayDetectorRuns()
                         trackedFrames = engine.overlayTrackedFrames()
@@ -305,7 +311,7 @@ class HisnOverlayService : Service() {
             )
         }
 
-        // Reuse pre-allocated snapshot buffer (zero per-frame heap allocations).
+        // Reuse pre-allocated snapshot buffers (zero per-frame heap allocations).
         if (overlayRoot != null) {
             synchronized(uiSnapshotLock) {
                 uiSnapshotCount = boxCount
@@ -316,6 +322,14 @@ class HisnOverlayService : Service() {
                         uiSnapshotBoxes,
                         0,
                         boxCount * HisnNative.OVERLAY_BOX_STRIDE
+                    )
+                    val copyBoxes = minOf(boxCount, OVERLAY_POOL_SIZE)
+                    System.arraycopy(
+                        mosaicColors,
+                        0,
+                        uiSnapshotColors,
+                        0,
+                        copyBoxes * HisnNative.MOSAIC_CELLS
                     )
                 }
             }
@@ -334,18 +348,37 @@ class HisnOverlayService : Service() {
             visibility = View.VISIBLE
             alpha = 1f
         }
-        val pixelShield = getDrawable(R.drawable.hisn_pixel_shield)
         blurViews.clear()
+        mosaicCellsPool.clear()
         for (i in 0 until OVERLAY_POOL_SIZE) {
+            // Pre-allocate an 8x8 LayerDrawable of ColorDrawables with exact integer
+            // boundaries so live per-box mosaic colors update via cells[c].color = argb
+            // (zero Bitmap, zero Canvas, zero per-frame allocations, zero View re-layout).
+            val cells = Array(HisnNative.MOSAIC_CELLS) { ColorDrawable(FALLBACK_MOSAIC_COLOR) }
+            val layerDrawable = LayerDrawable(cells)
+            for (row in 0 until HisnNative.MOSAIC_GRID) {
+                val top = row * BASE_VIEW_PX / HisnNative.MOSAIC_GRID
+                val bottom = BASE_VIEW_PX - (row + 1) * BASE_VIEW_PX / HisnNative.MOSAIC_GRID
+                for (col in 0 until HisnNative.MOSAIC_GRID) {
+                    val left = col * BASE_VIEW_PX / HisnNative.MOSAIC_GRID
+                    val right = BASE_VIEW_PX - (col + 1) * BASE_VIEW_PX / HisnNative.MOSAIC_GRID
+                    layerDrawable.setLayerInset(
+                        row * HisnNative.MOSAIC_GRID + col,
+                        left,
+                        top,
+                        right,
+                        bottom
+                    )
+                }
+            }
+            mosaicCellsPool.add(cells)
+
             val view = View(this).apply {
                 visibility = View.GONE
                 alpha = 1f
                 pivotX = 0f
                 pivotY = 0f
-                // Hardware-accelerated vector mosaic shield (zero Bitmap, zero Canvas,
-                // zero per-frame allocation) reused across the fixed pool.
-                background = pixelShield?.constantState?.newDrawable(resources)?.mutate()
-                    ?: pixelShield
+                background = layerDrawable
             }
             val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX).apply {
                 gravity = Gravity.TOP or Gravity.LEFT
@@ -391,10 +424,21 @@ class HisnOverlayService : Service() {
                 view.translationY = r.top
                 view.scaleX = (r.width / BASE_VIEW_PX).coerceAtLeast(0.01f)
                 view.scaleY = (r.height / BASE_VIEW_PX).coerceAtLeast(0.01f)
+                val cells = mosaicCellsPool[i]
+                val baseColorIdx = i * HisnNative.MOSAIC_CELLS
+                synchronized(uiSnapshotLock) {
+                    for (c in 0 until HisnNative.MOSAIC_CELLS) {
+                        val argb = uiSnapshotColors[baseColorIdx + c]
+                        val nextColor = if (argb != 0) argb else FALLBACK_MOSAIC_COLOR
+                        if (cells[c].color != nextColor) {
+                            cells[c].color = nextColor
+                        }
+                    }
+                }
                 if (view.visibility != View.VISIBLE) {
                     view.visibility = View.VISIBLE
-                    view.invalidate()
                 }
+                view.invalidate()
             } else if (view.visibility != View.GONE) {
                 view.visibility = View.GONE
             }
@@ -485,6 +529,7 @@ class HisnOverlayService : Service() {
         val root = overlayRoot
         overlayRoot = null
         blurViews.clear()
+        mosaicCellsPool.clear()
         if (root != null) {
             try {
                 windowManager?.removeViewImmediate(root)
@@ -516,6 +561,7 @@ class HisnOverlayService : Service() {
         private const val NOTIFICATION_ID = 3001
         private const val OVERLAY_POOL_SIZE = 16
         private const val BASE_VIEW_PX = 100
+        private const val FALLBACK_MOSAIC_COLOR = 0xFF1E232A.toInt()
         private const val BOX_BUFFER_SIZE = HisnNative.MAX_OVERLAY_BOXES * HisnNative.OVERLAY_BOX_STRIDE
 
         @Volatile var running: Boolean = false
