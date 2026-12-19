@@ -1,0 +1,55 @@
+# Offline Knowledge Distillation + INT8 QAT Configuration (Hisn Phase 3)
+# NOTE: No full training run has been executed yet. All values are starting
+# hyperparameters to be tuned on the offline GPU training cluster.
+version: 1
+
+input:
+  width: 320
+  height: 320
+  supported_sizes: [320, 416]
+  color_format: RGB
+  normalization: zero_to_one
+
+classes_config: configs/classes.yaml
+hard_negatives_config: configs/hard_negatives.yaml
+
+distillation:
+  teacher_model: large_multi_task_teacher_fp32
+  temperature: 4.0
+  alpha_kd: 0.7
+  alpha_hard: 0.3
+  box_loss_weight: 1.0
+  feature_hint_weight: 0.2
+
+qat:
+  enabled: true
+  target_precision: int8
+  activation_scheme: asymmetric_per_tensor
+  weight_scheme: symmetric_per_channel
+  warmup_epochs: 10
+  qat_start_epoch: 11
+  total_epochs: 80
+  calibration_batches: 500
+  freeze_bn_after_epoch: 60
+
+candidate_backbones:
+  - name: yolov11n
+    family: cnn_one_stage
+    target_input: 320
+    export_format: litert_int8
+    notes: Baseline candidate already benchmarked in Phase 1 prototype.
+  - name: mobilenetv4_ssd
+    family: mobile_cnn_ssd
+    target_input: 320
+    export_format: litert_int8
+    notes: NPU-friendly depthwise-separable candidate for mobile accelerators.
+  - name: rtdetr_nano
+    family: hybrid_transformer_detr
+    target_input: 416
+    export_format: litert_int8
+    notes: NMS-free query-based candidate; evaluate latency carefully on mobile GPU/NPU.
+
+budget:
+  end_to_end_latency_ms: 12.0
+  inference_target_ms: 9.0
+  max_int8_size_mb: 12.0

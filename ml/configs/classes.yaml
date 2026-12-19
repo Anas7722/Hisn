@@ -1,0 +1,35 @@
+# Unified 6-Class Taxonomy for Hisn (One-Stage Multi-Task Model)
+# Matches PRD.md section 3.c and ADR-0005.
+version: 1
+model_mode: one_stage_multi_task
+classes:
+  - id: 0
+    name: female_face
+    ar_name: وجه أنثوي
+    default_blur: true
+    description: Female human face detection for selective blurring.
+  - id: 1
+    name: male_face
+    ar_name: وجه ذكري
+    default_blur: false
+    description: Male human face detection (configurable by user policy).
+  - id: 2
+    name: hair_head
+    ar_name: شعر / رأس
+    default_blur: true
+    description: Uncovered hair or head region subject to user settings.
+  - id: 3
+    name: exposed_area
+    ar_name: مناطق مكشوفة
+    default_blur: true
+    description: Exposed skin/body regions outside face/hands policy.
+  - id: 4
+    name: nsfw_explicit
+    ar_name: محتوى إباحي / NSFW
+    default_blur: true
+    description: Explicit adult or NSFW visual content.
+  - id: 5
+    name: nsfw_illustration
+    ar_name: رسوم / مانغا غير لائقة
+    default_blur: true
+    description: Suggestive or explicit illustrations, anime, or manga.
