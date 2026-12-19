@@ -45,6 +45,7 @@ fun OverlayScreen() {
     var isRunning by remember { mutableStateOf(HisnOverlayService.running) }
     var readingMode by remember { mutableStateOf(HisnOverlayService.readingMode) }
     var lastError by remember { mutableStateOf(HisnOverlayService.lastError) }
+    var statusNote by remember { mutableStateOf(HisnOverlayService.statusNote) }
     var captureW by remember { mutableIntStateOf(HisnOverlayService.captureWidth) }
     var captureH by remember { mutableIntStateOf(HisnOverlayService.captureHeight) }
     var backend by remember { mutableStateOf(HisnOverlayService.activeBackend) }
@@ -62,6 +63,7 @@ fun OverlayScreen() {
             isRunning = HisnOverlayService.running
             readingMode = HisnOverlayService.readingMode
             lastError = HisnOverlayService.lastError
+            statusNote = HisnOverlayService.statusNote
             captureW = HisnOverlayService.captureWidth
             captureH = HisnOverlayService.captureHeight
             backend = HisnOverlayService.activeBackend
@@ -160,7 +162,7 @@ fun OverlayScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = "وضع القراءة (0 NPU)")
+            Text(text = "وضع القراءة (\u20660 NPU\u2069)")
             Switch(
                 checked = readingMode,
                 onCheckedChange = { checked ->
@@ -198,6 +200,14 @@ fun OverlayScreen() {
             )
         }
 
+        statusNote?.let { note ->
+            Text(
+                text = note,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -216,8 +226,8 @@ fun OverlayScreen() {
                 Text(text = "تخطي Level 0 (level0Skipped): $level0Skipped")
                 Text(text = "المسارات النشطة (activeTracks): $activeTracks")
                 Text(text = "مربعات الطمس المعروضة (activeBoxes): $activeBoxes")
-                Text(text = "آخر زمن متتبع: ${"%.3f".format(lastTrackerMs)} ms")
-                Text(text = "آخر زمن إطار: ${"%.3f".format(lastFrameMs)} ms")
+                Text(text = "آخر زمن متتبع: \u2066${"%.3f".format(lastTrackerMs)} ms\u2069")
+                Text(text = "آخر زمن إطار: \u2066${"%.3f".format(lastFrameMs)} ms\u2069")
             }
         }
     }

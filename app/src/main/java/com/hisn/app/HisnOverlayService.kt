@@ -53,7 +53,10 @@ class HisnOverlayService : Service() {
     private val blurViews = ArrayList<View>(OVERLAY_POOL_SIZE)
 
     private var nativeEngine: HisnNative? = null
-    private val packedBoxes = FloatArray(HisnNative.MAX_OVERLAY_BOXES * HisnNative.OVERLAY_BOX_STRIDE)
+    private val packedBoxes = FloatArray(BOX_BUFFER_SIZE)
+    private val uiSnapshotBoxes = FloatArray(BOX_BUFFER_SIZE)
+    private var uiSnapshotCount = 0
+    private val uiSnapshotLock = Any()
 
     @Volatile private var pendingSceneCut = false
     @Volatile private var isCleaningUp = false
@@ -111,6 +114,13 @@ class HisnOverlayService : Service() {
 
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
                     lastError = "لم يتم منح إذن التقاط الشاشة"
+                    // Satisfy Android's startForegroundService() contract before stopSelf().
+                    try {
+                        startForegroundProjection()
+                    } catch (_: SecurityException) {
+                        startForeground(NOTIFICATION_ID, buildOverlayNotification())
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -123,17 +133,18 @@ class HisnOverlayService : Service() {
         }
     }
 
-    private fun startForegroundProjection() {
-        val notification = Notification.Builder(this, CHANNEL_ID)
+    private fun buildOverlayNotification(): Notification =
+        Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("حصن — الوضع الشامل نشط")
             .setContentText("معالجة محلية بالكامل (0 سحابة)")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
 
+    private fun startForegroundProjection() {
         startForeground(
             NOTIFICATION_ID,
-            notification,
+            buildOverlayNotification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         )
     }
@@ -256,6 +267,11 @@ class HisnOverlayService : Service() {
                         activeTracks = engine.overlayActiveTracks()
                         level0Skipped = engine.overlayLevel0Skipped()
                         lastTrackerMs = engine.overlayLastTrackerMs()
+                        if (detectorRuns == 0L && level0Skipped == 0L) {
+                            statusNote = "ملاحظة: المخزن المؤقت للعرض على GPU فقط (USAGE_GPU_SAMPLED_IMAGE) دون ربط Vulkan Compute Level 0 بعد، لذلك قد لا تُمرَّر البكسلات للكاشف حالياً."
+                        } else {
+                            statusNote = null
+                        }
                     }
                 } finally {
                     hb.close()
@@ -269,14 +285,21 @@ class HisnOverlayService : Service() {
         lastFrameMs = elapsedMs
         activeBoxes = boxCount
 
-        // Copy only final packed coordinates for UI thread view-transform updates.
+        // Reuse pre-allocated snapshot buffer (zero per-frame heap allocations).
         if (overlayRoot != null) {
-            val snapshot = if (boxCount > 0) {
-                packedBoxes.copyOf(boxCount * HisnNative.OVERLAY_BOX_STRIDE)
-            } else {
-                EMPTY_FLOAT_ARRAY
+            synchronized(uiSnapshotLock) {
+                uiSnapshotCount = boxCount
+                if (boxCount > 0) {
+                    System.arraycopy(
+                        packedBoxes,
+                        0,
+                        uiSnapshotBoxes,
+                        0,
+                        boxCount * HisnNative.OVERLAY_BOX_STRIDE
+                    )
+                }
             }
-            mainHandler.post { updateOverlayPool(snapshot, boxCount, screenW, screenH) }
+            mainHandler.post { updateOverlayPool(screenW, screenH) }
         }
     }
 
@@ -320,16 +343,18 @@ class HisnOverlayService : Service() {
         overlayRoot = root
     }
 
-    private fun updateOverlayPool(snapshot: FloatArray, count: Int, screenW: Int, screenH: Int) {
+    private fun updateOverlayPool(screenW: Int, screenH: Int) {
         if (blurViews.isEmpty()) return
-        val rects = OverlayBoxPoolPolicy.computeOverlayRects(
-            packed = snapshot,
-            count = count,
-            viewportWidth = screenW,
-            viewportHeight = screenH,
-            stride = HisnNative.OVERLAY_BOX_STRIDE,
-            maxBoxes = OVERLAY_POOL_SIZE
-        )
+        val rects = synchronized(uiSnapshotLock) {
+            OverlayBoxPoolPolicy.computeOverlayRects(
+                packed = uiSnapshotBoxes,
+                count = uiSnapshotCount,
+                viewportWidth = screenW,
+                viewportHeight = screenH,
+                stride = HisnNative.OVERLAY_BOX_STRIDE,
+                maxBoxes = OVERLAY_POOL_SIZE
+            )
+        }
         for (i in 0 until OVERLAY_POOL_SIZE) {
             val view = blurViews[i]
             if (i < rects.size) {
@@ -444,11 +469,12 @@ class HisnOverlayService : Service() {
         private const val NOTIFICATION_ID = 3001
         private const val OVERLAY_POOL_SIZE = 16
         private const val BASE_VIEW_PX = 100
-        private val EMPTY_FLOAT_ARRAY = FloatArray(0)
+        private const val BOX_BUFFER_SIZE = HisnNative.MAX_OVERLAY_BOXES * HisnNative.OVERLAY_BOX_STRIDE
 
         @Volatile var running: Boolean = false
         @Volatile var readingMode: Boolean = false
         @Volatile var lastError: String? = null
+        @Volatile var statusNote: String? = null
         @Volatile var activeBoxes: Int = 0
         @Volatile var lastFrameMs: Float = 0f
         @Volatile var captureWidth: Int = 0

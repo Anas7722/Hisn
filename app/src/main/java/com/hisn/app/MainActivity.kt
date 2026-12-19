@@ -16,6 +16,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,6 +74,38 @@ class MainActivity : ComponentActivity() {
                             cacheMisses = engine.cacheMisses()
                             cacheSize = engine.cacheSize()
                             lastDecisionMs = engine.lastDecisionMs()
+                        }
+
+                        val initEngine: () -> Unit = {
+                            if (!isInitializing) {
+                                isInitializing = true
+                                val modelFile = File(
+                                    getExternalFilesDir(null),
+                                    "yolo11n_android_litert_optimized.tflite"
+                                )
+                                val path = if (modelFile.exists()) modelFile.absolutePath else ""
+                                bgExecutor.execute {
+                                    val t0 = System.nanoTime()
+                                    engine.initialize(path)
+                                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                                    val newBackend = engine.activeBackend()
+                                    val newVulkan = engine.isVulkanReady()
+                                    val newLoaded = engine.isModelLoaded()
+                                    runOnUiThread {
+                                        initMs = elapsedMs
+                                        backend = newBackend
+                                        vulkanReady = newVulkan
+                                        modelLoaded = newLoaded
+                                        isInitializing = false
+                                        refreshStats()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Auto-initialize the engine on launch on the single LiteRT executor.
+                        LaunchedEffect(Unit) {
+                            initEngine()
                         }
 
                         val updateSettings: (HisnSettingsState) -> Unit = { next ->
@@ -176,30 +209,7 @@ class MainActivity : ComponentActivity() {
 
                                             Button(
                                                 enabled = !isInitializing,
-                                                onClick = {
-                                                    isInitializing = true
-                                                    val modelFile = File(
-                                                        getExternalFilesDir(null),
-                                                        "yolo11n_android_litert_optimized.tflite"
-                                                    )
-                                                    val path = if (modelFile.exists()) modelFile.absolutePath else ""
-                                                    bgExecutor.execute {
-                                                        val t0 = System.nanoTime()
-                                                        engine.initialize(path)
-                                                        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
-                                                        val newBackend = engine.activeBackend()
-                                                        val newVulkan = engine.isVulkanReady()
-                                                        val newLoaded = engine.isModelLoaded()
-                                                        runOnUiThread {
-                                                            initMs = elapsedMs
-                                                            backend = newBackend
-                                                            vulkanReady = newVulkan
-                                                            modelLoaded = newLoaded
-                                                            isInitializing = false
-                                                            refreshStats()
-                                                        }
-                                                    }
-                                                }
+                                                onClick = initEngine
                                             ) {
                                                 Text(if (isInitializing) "جاري التهيئة..." else "تهيئة المحرك")
                                             }
