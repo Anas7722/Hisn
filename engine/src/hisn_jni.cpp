@@ -358,14 +358,17 @@ Java_com_hisn_app_HisnNative_nativeProcessOverlayHardwareBuffer(JNIEnv* env,
         return 0;
     }
 
-    // Level 0 hardware buffer fast gate; GPU Vulkan compute binding in progress.
-    // Only sample a 64x64 luma thumbnail directly when CPU read usage is declared;
-    // GPU-only USAGE_GPU_SAMPLED_IMAGE buffers are never copied over CPU.
-    thread_local std::array<uint8_t, 64 * 64> luma64{};
-    std::span<const uint8_t> lumaSpan{};
+    // Level 0 + LiteRT direct RGBA path when CPU read usage is declared (interim fallback
+    // while Vulkan Compute Level 0 zero-copy binding is pending). GPU-only buffers are never
+    // copied over CPU.
     const bool hasGpuSampled = (desc.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE) != 0;
     const bool cpuReadable =
         (desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY)) != 0;
+
+    const std::size_t outCapacity = (outBoxes != nullptr)
+        ? std::min(packedOut.size(), static_cast<std::size_t>(std::max(0, env->GetArrayLength(outBoxes))))
+        : 0u;
+    std::size_t count = 0;
 
     if (cpuReadable && desc.format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
         const uint64_t lockFlags =
@@ -373,39 +376,36 @@ Java_com_hisn_app_HisnNative_nativeProcessOverlayHardwareBuffer(JNIEnv* env,
         void* vaddr = nullptr;
         if (AHardwareBuffer_lock(ahb, lockFlags, -1, nullptr, &vaddr) == 0 &&
             vaddr != nullptr) {
-            const auto* src = static_cast<const uint8_t*>(vaddr);
-            const std::size_t strideBytes = static_cast<std::size_t>(desc.stride) * 4u;
-            for (uint32_t y = 0; y < 64; ++y) {
-                const uint32_t sy = static_cast<uint32_t>(
-                    (static_cast<uint64_t>(y) * desc.height) / 64u);
-                const uint8_t* row = src + static_cast<std::size_t>(sy) * strideBytes;
-                for (uint32_t x = 0; x < 64; ++x) {
-                    const uint32_t sx = static_cast<uint32_t>(
-                        (static_cast<uint64_t>(x) * desc.width) / 64u);
-                    const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
-                    // Fast integer BT.601 luma approximation: (77*R + 150*G + 29*B) >> 8
-                    luma64[y * 64u + x] = static_cast<uint8_t>(
-                        (77u * px[0] + 150u * px[1] + 29u * px[2]) >> 8u);
-                }
+            const uint64_t strideBytes64 = static_cast<uint64_t>(desc.stride) * 4u;
+            const uint64_t minStride64 = static_cast<uint64_t>(desc.width) * 4u;
+            if (strideBytes64 >= minStride64 && strideBytes64 <= UINT32_MAX) {
+                const uint32_t strideBytes = static_cast<uint32_t>(strideBytes64);
+                const std::size_t totalBytes =
+                    static_cast<std::size_t>(desc.height - 1u) * strideBytes +
+                    static_cast<std::size_t>(desc.width) * 4u;
+                const auto* src = static_cast<const uint8_t*>(vaddr);
+                count = engine->processOverlayRgbaBuffer(
+                    std::span<const uint8_t>(src, totalBytes),
+                    desc.width,
+                    desc.height,
+                    strideBytes,
+                    false,
+                    false,
+                    std::span<float>(packedOut.data(), outCapacity),
+                    timings);
             }
             AHardwareBuffer_unlock(ahb, nullptr);
-            lumaSpan = luma64;
         }
     } else if (hasGpuSampled) {
         // GPU-only AHardwareBuffer (USAGE_GPU_SAMPLED_IMAGE): awaiting Vulkan compute Level 0 binding.
-        lumaSpan = {};
+        count = engine->processOverlayFrame(
+            {},
+            {},
+            false,
+            false,
+            std::span<float>(packedOut.data(), outCapacity),
+            timings);
     }
-
-    const std::size_t outCapacity = (outBoxes != nullptr)
-        ? std::min(packedOut.size(), static_cast<std::size_t>(std::max(0, env->GetArrayLength(outBoxes))))
-        : 0u;
-    const std::size_t count = engine->processOverlayFrame(
-        lumaSpan,
-        {},
-        false,
-        false,
-        std::span<float>(packedOut.data(), outCapacity),
-        timings);
 
     if (outBoxes != nullptr && count > 0) {
         const jsize floatsToWrite = static_cast<jsize>(count * HisnEngine::kPackedOverlayBoxFloats);
