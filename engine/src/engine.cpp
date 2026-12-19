@@ -273,6 +273,110 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
     return processOverlayFrame(overlayLuma64_, inputSpan, false, false, outPacked, timings);
 }
 
+std::size_t HisnEngine::computeBoxMosaicColors(std::span<const uint8_t> rgba,
+                                               uint32_t width,
+                                               uint32_t height,
+                                               uint32_t strideBytes,
+                                               const float* packedBoxes,
+                                               std::size_t boxCount,
+                                               std::span<int32_t> outArgb) noexcept {
+    if (rgba.empty() || width == 0 || height == 0 || packedBoxes == nullptr || boxCount == 0 ||
+        strideBytes < static_cast<uint64_t>(width) * 4u) {
+        return 0;
+    }
+
+    const std::size_t minBytes =
+        static_cast<std::size_t>(height - 1u) * strideBytes + static_cast<std::size_t>(width) * 4u;
+    if (rgba.size() < minBytes) {
+        return 0;
+    }
+
+    const std::size_t maxOutBoxes = outArgb.size() / kMosaicCells;
+    const std::size_t count = std::min(boxCount, maxOutBoxes);
+    if (count == 0) {
+        return 0;
+    }
+
+    constexpr uint32_t kSubSamples = 3;
+    constexpr uint32_t kTotalSamples = kSubSamples * kSubSamples;
+    constexpr int32_t kFallbackArgb = static_cast<int32_t>(0xFF14181Eu);
+
+    for (std::size_t b = 0; b < count; ++b) {
+        const std::size_t pBase = b * kPackedOverlayBoxFloats;
+        const float x1 = std::clamp(packedBoxes[pBase + 0], 0.0f, 1.0f);
+        const float y1 = std::clamp(packedBoxes[pBase + 1], 0.0f, 1.0f);
+        const float x2 = std::clamp(packedBoxes[pBase + 2], 0.0f, 1.0f);
+        const float y2 = std::clamp(packedBoxes[pBase + 3], 0.0f, 1.0f);
+
+        const std::size_t outBase = b * kMosaicCells;
+        if (!(x2 > x1 && y2 > y1)) {
+            for (std::size_t i = 0; i < kMosaicCells; ++i) {
+                outArgb[outBase + i] = kFallbackArgb;
+            }
+            continue;
+        }
+
+        const float bw = x2 - x1;
+        const float bh = y2 - y1;
+        const float invGrid = 1.0f / static_cast<float>(kMosaicGrid);
+        const float maxX = static_cast<float>(width - 1u);
+        const float maxY = static_cast<float>(height - 1u);
+
+        for (std::size_t gy = 0; gy < kMosaicGrid; ++gy) {
+            const float cellY0 = y1 + static_cast<float>(gy) * bh * invGrid;
+            const float cellH = bh * invGrid;
+            for (std::size_t gx = 0; gx < kMosaicGrid; ++gx) {
+                const float cellX0 = x1 + static_cast<float>(gx) * bw * invGrid;
+                const float cellW = bw * invGrid;
+
+                uint32_t sumR = 0;
+                uint32_t sumG = 0;
+                uint32_t sumB = 0;
+
+                for (uint32_t sy = 0; sy < kSubSamples; ++sy) {
+                    const float ny = cellY0 + (static_cast<float>(sy) + 0.5f) * (cellH / static_cast<float>(kSubSamples));
+                    const uint32_t py = static_cast<uint32_t>(std::clamp(ny * static_cast<float>(height), 0.0f, maxY));
+                    const uint8_t* row = rgba.data() + static_cast<std::size_t>(py) * strideBytes;
+
+                    for (uint32_t sx = 0; sx < kSubSamples; ++sx) {
+                        const float nx = cellX0 + (static_cast<float>(sx) + 0.5f) * (cellW / static_cast<float>(kSubSamples));
+                        const uint32_t px = static_cast<uint32_t>(std::clamp(nx * static_cast<float>(width), 0.0f, maxX));
+                        const uint8_t* p = row + static_cast<std::size_t>(px) * 4u;
+                        sumR += p[0];
+                        sumG += p[1];
+                        sumB += p[2];
+                    }
+                }
+
+                const uint32_t r = sumR / kTotalSamples;
+                const uint32_t g = sumG / kTotalSamples;
+                const uint32_t bl = sumB / kTotalSamples;
+                outArgb[outBase + gy * kMosaicGrid + gx] =
+                    static_cast<int32_t>(0xFF000000u | (r << 16u) | (g << 8u) | bl);
+            }
+        }
+    }
+
+    return count;
+}
+
+std::size_t HisnEngine::processOverlayRgbaBufferWithMosaic(std::span<const uint8_t> rgba,
+                                                           uint32_t width,
+                                                           uint32_t height,
+                                                           uint32_t strideBytes,
+                                                           bool readingMode,
+                                                           bool forceSceneCut,
+                                                           std::span<float> outPacked,
+                                                           std::span<int32_t> outMosaicArgb,
+                                                           FrameTimings& timings) noexcept {
+    const std::size_t count = processOverlayRgbaBuffer(
+        rgba, width, height, strideBytes, readingMode, forceSceneCut, outPacked, timings);
+    if (count > 0 && !outMosaicArgb.empty()) {
+        computeBoxMosaicColors(rgba, width, height, strideBytes, outPacked.data(), count, outMosaicArgb);
+    }
+    return count;
+}
+
 void HisnEngine::resizeRgbaToRgb(std::span<const uint8_t> rgba,
                                  uint32_t width,
                                  uint32_t height,
