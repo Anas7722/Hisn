@@ -17,6 +17,7 @@
 | [ADR-0004](./0004-gpu-dual-kawase-blur-and-tracking.md) | الطمس العتادي Dual Kawase Blur والتتبع الزمني ByteTrack/Kalman وكاش pHash | مقبول |
 | [ADR-0005](./0005-unified-model-distillation-qat-hnm.md) | نموذج واحد موحد متعدد المهام مع تقطير المعرفة و QAT INT8 و Hard Negative Mining | مقبول |
 | [ADR-0006](./0006-embedded-browser-engine-webview-vs-geckoview.md) | اختيار محرك المتصفح المدمج: Android WebView + `Blur-by-default` + `AImageDecoder` (C++) مقابل GeckoView | مقبول |
+| [ADR-0007](./0007-portrait-inputs-and-qnn-htp.md) | المدخلات العمودية المستطيلة (`640×320`, `416×192`) ودعم Qualcomm QNN HTP الاختياري | مقترح |
 
 ## قرارات مؤجلة (تُحسم في المراحل اللاحقة)
 

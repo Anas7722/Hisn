@@ -58,6 +58,14 @@ class TestConfigValidation(unittest.TestCase):
     def test_distill_qat_config_valid(self) -> None:
         cfg = load_yaml_file(CONFIGS_DIR / "distill_qat.yaml")
         self.assertEqual(validate_distill_qat_config(cfg), [])
+        self.assertEqual(cfg["input"]["tall_inputs"], [[640, 320], [416, 192]])
+
+    def test_distill_qat_rejects_invalid_tall_inputs(self) -> None:
+        cfg = load_yaml_file(CONFIGS_DIR / "distill_qat.yaml")
+        cfg["input"]["tall_inputs"] = [[640, 0], [416]]
+        errors = validate_distill_qat_config(cfg)
+        self.assertTrue(any("tall_inputs[0]" in e for e in errors))
+        self.assertTrue(any("tall_inputs[1]" in e for e in errors))
 
     def test_distill_qat_rejects_bad_alphas_and_budget(self) -> None:
         cfg = load_yaml_file(CONFIGS_DIR / "distill_qat.yaml")
