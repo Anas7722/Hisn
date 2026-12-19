@@ -383,6 +383,69 @@ void testEngineCadenceAndLevel0Gate() {
            "Level 0 reading mode produces 0 detector runs");
 }
 
+void testOverlayFramePipelineAndPacking() {
+    // 1. Packed 7-float serialization, skipping unconfirmed tracks, and capacity truncation.
+    std::array<hisn::TrackedBox, 3> tracks{{
+        {7u, {0.10f, 0.20f, 0.30f, 0.40f, 0.85f, hisn::ClassId::ExposedArea}, 3, 2, 0, true},
+        {8u, {0.50f, 0.50f, 0.70f, 0.70f, 0.60f, hisn::ClassId::FemaleFace}, 1, 1, 0, false}, // unconfirmed -> skipped
+        {9u, {0.20f, 0.10f, 0.40f, 0.30f, 0.92f, hisn::ClassId::Nsfw}, 5, 4, 0, true},
+    }};
+    std::array<float, 2 * hisn::HisnEngine::kPackedOverlayBoxFloats> fullPacked{};
+    const std::size_t nFull = hisn::HisnEngine::packTrackedBoxes(tracks, fullPacked);
+    expect(nFull == 2, "packTrackedBoxes skips unconfirmed tracks and writes 2 confirmed boxes");
+    expect(std::fabs(fullPacked[0] - 0.10f) < 1e-6f &&
+               std::fabs(fullPacked[1] - 0.20f) < 1e-6f &&
+               std::fabs(fullPacked[2] - 0.30f) < 1e-6f &&
+               std::fabs(fullPacked[3] - 0.40f) < 1e-6f &&
+               std::fabs(fullPacked[4] - 0.85f) < 1e-6f &&
+               std::fabs(fullPacked[5] - static_cast<float>(hisn::ClassId::ExposedArea)) < 1e-6f &&
+               std::fabs(fullPacked[6] - 7.0f) < 1e-6f,
+           "packTrackedBoxes serializes first box as [x1,y1,x2,y2,score,classId,trackId]");
+    expect(std::fabs(fullPacked[13] - 9.0f) < 1e-6f,
+           "packTrackedBoxes serializes second confirmed trackId accurately");
+
+    // Truncation when outPacked holds only 1 box (7 floats).
+    std::array<float, hisn::HisnEngine::kPackedOverlayBoxFloats> capOne{};
+    expect(hisn::HisnEngine::packTrackedBoxes(tracks, capOne) == 1 &&
+               std::fabs(capOne[6] - 7.0f) < 1e-6f,
+           "packTrackedBoxes truncates safely when output buffer capacity is exceeded");
+
+    // Undersized buffer (< 7 floats) writes 0 boxes.
+    std::array<float, 6> tooSmall{};
+    expect(hisn::HisnEngine::packTrackedBoxes(tracks, tooSmall) == 0,
+           "packTrackedBoxes returns 0 when output buffer cannot fit 7 floats");
+
+    // 2. processOverlayFrame: readingMode skip, static skip, and forceSceneCut reset.
+    hisn::EngineConfig cfg{};
+    cfg.diffThreshold = 10;
+    cfg.minChangedRatio = 0.05f;
+    hisn::HisnEngine engine(cfg);
+
+    std::vector<uint8_t> frameA(64 * 64, 40);
+    std::array<float, 8 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
+    hisn::FrameTimings t{};
+
+    const std::size_t readCount = engine.processOverlayFrame(frameA, {}, /*readingMode=*/true, /*forceSceneCut=*/false, packed, t);
+    expect(readCount == 0 && t.skippedByGate && !t.detectorRan && engine.detectorRuns() == 0 && engine.level0Skipped() == 1,
+           "processOverlayFrame reading mode skips with 0 detector runs and increments level0Skipped");
+
+    // Dynamic initial frame passes Level 0, next identical static frame skips.
+    engine.processOverlayFrame(frameA, {}, false, false, packed, t);
+    expect(!t.skippedByGate, "processOverlayFrame passes initial non-reading-mode frame");
+    const std::size_t staticCount = engine.processOverlayFrame(frameA, {}, false, false, packed, t);
+    expect(staticCount == 0 && t.skippedByGate && engine.level0Skipped() == 2,
+           "processOverlayFrame skips static frame and increments level0Skipped");
+
+    // Seed a track and confirm forceSceneCut clears it immediately.
+    const hisn::BoundingBox det{0.25f, 0.25f, 0.55f, 0.55f, 0.90f, hisn::ClassId::ExposedArea};
+    std::array<hisn::BoundingBox, 4> tmpOut{};
+    engine.tracker().update(std::span<const hisn::BoundingBox>{&det, 1}, tmpOut);
+    expect(engine.activeTracks() == 1, "Overlay scene-cut test starts with 1 active track");
+    engine.processOverlayFrame(frameA, {}, /*readingMode=*/true, /*forceSceneCut=*/true, packed, t);
+    expect(engine.activeTracks() == 0,
+           "processOverlayFrame forceSceneCut clears all active tracks immediately");
+}
+
 } // namespace
 
 int main() {
@@ -396,6 +459,7 @@ int main() {
     testByteTrackerTwoStageAssociation();
     testByteTrackerOcclusionAndReset();
     testEngineCadenceAndLevel0Gate();
+    testOverlayFramePipelineAndPacking();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

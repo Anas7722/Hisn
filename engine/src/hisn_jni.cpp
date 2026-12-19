@@ -10,6 +10,8 @@
 #include <vector>
 
 #ifdef __ANDROID__
+#include <android/hardware_buffer.h>
+#include <android/hardware_buffer_jni.h>
 #include <dlfcn.h>
 #endif
 
@@ -311,6 +313,148 @@ JNIEXPORT jfloat JNICALL
 Java_com_hisn_app_HisnNative_nativeLastDecisionMs(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
     auto* engine = reinterpret_cast<HisnEngine*>(handle);
     return engine != nullptr ? engine->lastDecisionMs() : 0.0f;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_hisn_app_HisnNative_nativeProcessOverlayHardwareBuffer(JNIEnv* env,
+                                                                jobject /*thiz*/,
+                                                                jlong handle,
+                                                                jobject hardwareBuffer,
+                                                                jint width,
+                                                                jint height,
+                                                                jboolean readingMode,
+                                                                jboolean forceSceneCut,
+                                                                jfloatArray outBoxes) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    if (engine == nullptr || hardwareBuffer == nullptr || width <= 0 || height <= 0) {
+        return 0;
+    }
+
+#ifdef __ANDROID__
+    // AHardwareBuffer_fromHardwareBuffer does NOT increment the refcount; the Java
+    // HardwareBuffer parameter owns the reference for the duration of this JNI call.
+    AHardwareBuffer* ahb = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
+    if (ahb == nullptr) {
+        return 0;
+    }
+
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(ahb, &desc);
+    if (desc.width == 0 || desc.height == 0) {
+        return 0;
+    }
+
+    if (forceSceneCut == JNI_TRUE) {
+        engine->resetTracker();
+    }
+
+    hisn::FrameTimings timings{};
+    thread_local std::array<float,
+                            HisnEngine::kMaxOverlayBoxes * HisnEngine::kPackedOverlayBoxFloats>
+        packedOut{};
+
+    if (readingMode == JNI_TRUE) {
+        engine->processOverlayFrame({}, {}, true, false, {}, timings);
+        return 0;
+    }
+
+    // Level 0 hardware buffer fast gate; GPU Vulkan compute binding in progress.
+    // Only sample a 64x64 luma thumbnail directly when CPU read usage is declared;
+    // GPU-only USAGE_GPU_SAMPLED_IMAGE buffers are never copied over CPU.
+    thread_local std::array<uint8_t, 64 * 64> luma64{};
+    std::span<const uint8_t> lumaSpan{};
+    const bool hasGpuSampled = (desc.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE) != 0;
+    const bool cpuReadable =
+        (desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY)) != 0;
+
+    if (cpuReadable && desc.format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
+        void* vaddr = nullptr;
+        if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &vaddr) == 0 &&
+            vaddr != nullptr) {
+            const auto* src = static_cast<const uint8_t*>(vaddr);
+            const std::size_t strideBytes = static_cast<std::size_t>(desc.stride) * 4u;
+            for (uint32_t y = 0; y < 64; ++y) {
+                const uint32_t sy = static_cast<uint32_t>(
+                    (static_cast<uint64_t>(y) * desc.height) / 64u);
+                const uint8_t* row = src + static_cast<std::size_t>(sy) * strideBytes;
+                for (uint32_t x = 0; x < 64; ++x) {
+                    const uint32_t sx = static_cast<uint32_t>(
+                        (static_cast<uint64_t>(x) * desc.width) / 64u);
+                    const uint8_t* px = row + static_cast<std::size_t>(sx) * 4u;
+                    // Fast integer BT.601 luma approximation: (77*R + 150*G + 29*B) >> 8
+                    luma64[y * 64u + x] = static_cast<uint8_t>(
+                        (77u * px[0] + 150u * px[1] + 29u * px[2]) >> 8u);
+                }
+            }
+            AHardwareBuffer_unlock(ahb, nullptr);
+            lumaSpan = luma64;
+        }
+    } else if (hasGpuSampled) {
+        // GPU-only AHardwareBuffer (USAGE_GPU_SAMPLED_IMAGE): awaiting Vulkan compute Level 0 binding.
+        lumaSpan = {};
+    }
+
+    const std::size_t outCapacity = (outBoxes != nullptr)
+        ? std::min(packedOut.size(), static_cast<std::size_t>(std::max(0, env->GetArrayLength(outBoxes))))
+        : 0u;
+    const std::size_t count = engine->processOverlayFrame(
+        lumaSpan,
+        {},
+        false,
+        false,
+        std::span<float>(packedOut.data(), outCapacity),
+        timings);
+
+    if (outBoxes != nullptr && count > 0) {
+        const jsize floatsToWrite = static_cast<jsize>(count * HisnEngine::kPackedOverlayBoxFloats);
+        env->SetFloatArrayRegion(outBoxes, 0, floatsToWrite, packedOut.data());
+    }
+    return static_cast<jint>(count);
+#else
+    (void)env;
+    (void)readingMode;
+    (void)forceSceneCut;
+    (void)outBoxes;
+    return 0;
+#endif
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_hisn_app_HisnNative_nativeOverlayDetectorRuns(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    return engine != nullptr ? static_cast<jlong>(engine->detectorRuns()) : 0L;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_hisn_app_HisnNative_nativeOverlayTrackedFrames(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    return engine != nullptr ? static_cast<jlong>(engine->trackedFrames()) : 0L;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_hisn_app_HisnNative_nativeOverlayActiveTracks(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    return engine != nullptr ? static_cast<jint>(engine->activeTracks()) : 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_hisn_app_HisnNative_nativeOverlayLevel0Skipped(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    return engine != nullptr ? static_cast<jlong>(engine->level0Skipped()) : 0L;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_hisn_app_HisnNative_nativeOverlayLastTrackerMs(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    return engine != nullptr ? engine->lastTrackerMs() : 0.0f;
+}
+
+JNIEXPORT void JNICALL
+Java_com_hisn_app_HisnNative_nativeResetTracker(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    auto* engine = reinterpret_cast<HisnEngine*>(handle);
+    if (engine != nullptr) {
+        engine->resetTracker();
+    }
 }
 
 } // extern "C"

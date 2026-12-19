@@ -7,6 +7,8 @@
 #include "hisn/types.hpp"
 #include "hisn/vulkan_pipeline.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -44,6 +46,24 @@ public:
                                       uint32_t height,
                                       uint32_t strideBytes) noexcept;
 
+    static constexpr std::size_t kPackedOverlayBoxFloats = 7; // [x1, y1, x2, y2, score, classId, trackId]
+    static constexpr std::size_t kMaxOverlayBoxes = ByteTracker::kMaxTracks;
+
+    // Processes an overlay frame through Level 0 gate -> cadence -> detector or Kalman predict.
+    // Writes confirmed active tracks into `outPacked` (7 floats per box). Zero allocations.
+    // Returns number of packed boxes written to `outPacked`.
+    std::size_t processOverlayFrame(std::span<const uint8_t> luma64,
+                                    std::span<const float> inputRgb,
+                                    bool readingMode,
+                                    bool forceSceneCut,
+                                    std::span<float> outPacked,
+                                    FrameTimings& timings) noexcept;
+
+    // Serializes confirmed TrackedBox entries into packed 7-float tuples:
+    // [x1, y1, x2, y2, score, classId, trackId]. Truncates safely to `outPacked`.
+    static std::size_t packTrackedBoxes(std::span<const TrackedBox> tracks,
+                                        std::span<float> outPacked) noexcept;
+
     float lastDecisionMs() const noexcept { return lastDecisionMs_; }
 
     InferenceBackend activeBackend() const noexcept { return inference_.activeBackend(); }
@@ -59,6 +79,7 @@ public:
     uint64_t detectorRuns() const noexcept { return tracker_.stats().detectorRuns; }
     uint64_t trackedFrames() const noexcept { return tracker_.stats().trackedFrames; }
     uint32_t activeTracks() const noexcept { return tracker_.activeTrackCount(); }
+    uint64_t level0Skipped() const noexcept { return level0SkippedCount_.load(std::memory_order_relaxed); }
     float lastTrackerMs() const noexcept { return tracker_.stats().lastTrackerMs; }
 
 private:
@@ -69,6 +90,9 @@ private:
     ByteTracker tracker_;
     ImageHashCache hashCache_;
     float lastDecisionMs_ = 0.0f;
+    std::atomic<uint64_t> level0SkippedCount_{0};
+    std::array<BoundingBox, kMaxOverlayBoxes> overlayOutBoxes_{};
+    std::array<TrackedBox, kMaxOverlayBoxes> overlayTrackedBoxes_{};
     std::vector<float> evalInputRgb_;
     std::vector<BoundingBox> evalOutBoxes_;
     std::vector<BoundingBox> rawCandidates_;

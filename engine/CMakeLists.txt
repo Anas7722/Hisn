@@ -26,9 +26,10 @@ target_compile_options(hisn_engine PRIVATE
 )
 
 if(ANDROID)
+    find_library(android-lib android)
     find_library(log-lib log)
     find_library(vulkan-lib vulkan)
-    target_link_libraries(hisn_engine PRIVATE ${log-lib} ${vulkan-lib})
+    target_link_libraries(hisn_engine PRIVATE ${android-lib} ${log-lib} ${vulkan-lib})
 endif()
 
 option(HISN_WITH_LITERT "Enable LiteRT 2.5.0 C API backend" OFF)

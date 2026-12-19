@@ -88,6 +88,8 @@ size_t HisnEngine::processFrame(std::span<const uint8_t> luma64,
 
     if (config_.readingMode || changedRatio < config_.minChangedRatio) {
         timings.skippedByGate = true;
+        timings.detectorRan = false;
+        level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
         timings.totalMs = elapsedMs(tStart, t1);
         return 0;
     }
@@ -145,6 +147,57 @@ size_t HisnEngine::processFrame(std::span<const uint8_t> luma64,
     timings.blurMs = 0.0f;
     timings.totalMs = elapsedMs(tStart, t4);
     return outCount;
+}
+
+std::size_t HisnEngine::packTrackedBoxes(std::span<const TrackedBox> tracks,
+                                         std::span<float> outPacked) noexcept {
+    const std::size_t maxBoxes = outPacked.size() / kPackedOverlayBoxFloats;
+    std::size_t written = 0;
+    for (std::size_t i = 0; i < tracks.size() && written < maxBoxes; ++i) {
+        const TrackedBox& tb = tracks[i];
+        if (!tb.confirmed) {
+            continue;
+        }
+        const std::size_t base = written * kPackedOverlayBoxFloats;
+        outPacked[base + 0] = tb.box.x1;
+        outPacked[base + 1] = tb.box.y1;
+        outPacked[base + 2] = tb.box.x2;
+        outPacked[base + 3] = tb.box.y2;
+        outPacked[base + 4] = tb.box.score;
+        outPacked[base + 5] = static_cast<float>(tb.box.classId);
+        outPacked[base + 6] = static_cast<float>(tb.trackId);
+        ++written;
+    }
+    return written;
+}
+
+std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
+                                            std::span<const float> inputRgb,
+                                            bool readingMode,
+                                            bool forceSceneCut,
+                                            std::span<float> outPacked,
+                                            FrameTimings& timings) noexcept {
+    if (forceSceneCut) {
+        tracker_.reset();
+    }
+
+    if (readingMode || config_.readingMode) {
+        timings = {};
+        timings.skippedByGate = true;
+        timings.detectorRan = false;
+        level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+
+    processFrame(luma64, inputRgb, overlayOutBoxes_, timings);
+    if (timings.skippedByGate) {
+        return 0;
+    }
+
+    const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
+    return packTrackedBoxes(
+        std::span<const TrackedBox>(overlayTrackedBoxes_.data(), trackCount),
+        outPacked);
 }
 
 ImageEvalResult HisnEngine::evaluateRgbaImage(std::span<const uint8_t> rgba,
