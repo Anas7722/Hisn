@@ -1,6 +1,7 @@
 #include "hisn/engine.hpp"
 #include "hisn/image_hash_cache.hpp"
 #include "hisn/nms.hpp"
+#include "hisn/tracker.hpp"
 #include "hisn/yolo11_decoder.hpp"
 
 #include <array>
@@ -235,6 +236,153 @@ void testEvaluateRgbaImage() {
            "evaluateRgbaImage rejects zero dimensions");
 }
 
+void testByteTrackerConstantVelocity() {
+    hisn::TrackerConfig cfg{};
+    cfg.detectInterval = 6;
+    cfg.highScoreThreshold = 0.45f;
+    cfg.lowScoreThreshold = 0.20f;
+    cfg.matchIouThreshold = 0.20f;
+    cfg.confirmHits = 1;
+    cfg.maxMissed = 6;
+    cfg.dt = 1.0f;
+    hisn::ByteTracker tracker(cfg);
+
+    std::array<hisn::BoundingBox, 8> out{};
+    std::array<hisn::TrackedBox, 8> tracks{};
+
+    // Move a 0.20 x 0.20 box rightward by +0.04 per frame across detector updates.
+    for (int f = 0; f < 5; ++f) {
+        const float x1 = 0.10f + 0.04f * static_cast<float>(f);
+        const hisn::BoundingBox det{x1, 0.30f, x1 + 0.20f, 0.50f, 0.90f, hisn::ClassId::ExposedArea};
+        const std::size_t n = tracker.update(std::span<const hisn::BoundingBox>{&det, 1}, out);
+        expect(n == 1, f == 0 ? "ByteTracker spawns confirmed track on initial hit" : "ByteTracker keeps track on update");
+    }
+
+    const std::size_t tcBefore = tracker.getActiveTracks(tracks);
+    const uint32_t initialId = tracks[0].trackId;
+    const float prevCenterX = 0.5f * (out[0].x1 + out[0].x2);
+    const uint64_t detRunsBefore = tracker.stats().detectorRuns;
+
+    // Predict 2 intermediate frames with zero detector calls.
+    const std::size_t p1 = tracker.predict(out);
+    const float cx1 = 0.5f * (out[0].x1 + out[0].x2);
+    const std::size_t p2 = tracker.predict(out);
+    const float cx2 = 0.5f * (out[0].x1 + out[0].x2);
+
+    const std::size_t tcAfter = tracker.getActiveTracks(tracks);
+    expect(tcBefore == 1 && tcAfter == 1 && p1 == 1 && p2 == 1 && tracks[0].trackId == initialId,
+           "ByteTracker predict preserves single track and stable trackId");
+    expect(cx1 > prevCenterX && cx2 > cx1 && std::fabs((cx2 - cx1) - (cx1 - prevCenterX)) < 1e-4f,
+           "ByteTracker Kalman constant-velocity predict advances center monotonically");
+    expect(tracker.stats().detectorRuns == detRunsBefore && tracker.stats().trackedFrames == 2,
+           "ByteTracker predict does not increment detectorRuns and increments trackedFrames");
+}
+
+void testByteTrackerTwoStageAssociation() {
+    hisn::TrackerConfig cfg{};
+    cfg.highScoreThreshold = 0.50f;
+    cfg.lowScoreThreshold = 0.20f;
+    cfg.matchIouThreshold = 0.30f;
+    cfg.confirmHits = 1;
+    cfg.maxMissed = 3;
+    cfg.scoreSmoothingAlpha = 0.50f;
+    hisn::ByteTracker tracker(cfg);
+
+    std::array<hisn::BoundingBox, 8> out{};
+    std::array<hisn::TrackedBox, 8> tracks{};
+
+    // Stage 1: high-score detection creates track.
+    const hisn::BoundingBox highDet{0.20f, 0.20f, 0.50f, 0.50f, 0.90f, hisn::ClassId::FemaleFace};
+    tracker.update(std::span<const hisn::BoundingBox>{&highDet, 1}, out);
+    tracker.getActiveTracks(tracks);
+    const uint32_t id = tracks[0].trackId;
+
+    // Stage 2: low-score detection overlaps track -> must recover and preserve trackId & classId.
+    const hisn::BoundingBox lowDet{0.21f, 0.21f, 0.51f, 0.51f, 0.28f, hisn::ClassId::FemaleFace};
+    const std::size_t nRec = tracker.update(std::span<const hisn::BoundingBox>{&lowDet, 1}, out);
+    tracker.getActiveTracks(tracks);
+    expect(nRec == 1 && tracks[0].trackId == id && tracks[0].missed == 0 &&
+               tracks[0].box.classId == hisn::ClassId::FemaleFace,
+           "ByteTracker stage 2 recovers track via low-score detection with stable trackId");
+    expect(tracks[0].box.score < 0.90f && tracks[0].box.score > 0.28f,
+           "ByteTracker smooths confidence with EMA");
+
+    // Unmatched low-score detection alone must NOT spawn a new track.
+    const hisn::BoundingBox farLowDet{0.70f, 0.70f, 0.90f, 0.90f, 0.25f, hisn::ClassId::ExposedArea};
+    tracker.update(std::span<const hisn::BoundingBox>{&farLowDet, 1}, out);
+    expect(tracker.activeTrackCount() == 1,
+           "ByteTracker ignores unmatched low-score detection (no spurious new track)");
+}
+
+void testByteTrackerOcclusionAndReset() {
+    hisn::TrackerConfig cfg{};
+    cfg.highScoreThreshold = 0.50f;
+    cfg.lowScoreThreshold = 0.20f;
+    cfg.matchIouThreshold = 0.30f;
+    cfg.confirmHits = 1;
+    cfg.maxMissed = 2;
+    hisn::ByteTracker tracker(cfg);
+
+    std::array<hisn::BoundingBox, 8> out{};
+    const hisn::BoundingBox det{0.30f, 0.30f, 0.60f, 0.60f, 0.85f, hisn::ClassId::Nsfw};
+    tracker.update(std::span<const hisn::BoundingBox>{&det, 1}, out);
+    expect(tracker.activeTrackCount() == 1, "Occlusion test starts with 1 active track");
+
+    // Misses 1 and 2 keep the track alive (within maxMissed = 2).
+    const std::size_t m1 = tracker.update({}, out);
+    const std::size_t m2 = tracker.update({}, out);
+    expect(m1 == 1 && m2 == 1 && tracker.activeTrackCount() == 1,
+           "ByteTracker tolerates transient occlusion up to maxMissed");
+
+    // Miss 3 exceeds maxMissed -> track expires.
+    const std::size_t m3 = tracker.update({}, out);
+    expect(m3 == 0 && tracker.activeTrackCount() == 0,
+           "ByteTracker expires track after maxMissed consecutive misses");
+
+    // Spawn again, then verify scene-cut reset() clears immediately.
+    tracker.update(std::span<const hisn::BoundingBox>{&det, 1}, out);
+    expect(tracker.activeTrackCount() == 1, "Track re-created before scene-cut reset");
+    tracker.reset();
+    expect(tracker.activeTrackCount() == 0 && tracker.shouldRunDetector(),
+           "ByteTracker reset() clears all tracks immediately and triggers detector on next frame");
+}
+
+void testEngineCadenceAndLevel0Gate() {
+    hisn::EngineConfig cfg{};
+    cfg.diffThreshold = 10;
+    cfg.minChangedRatio = 0.05f;
+    cfg.detectInterval = 6;
+    hisn::HisnEngine engine(cfg);
+
+    std::vector<uint8_t> frameA(64 * 64, 50);
+    std::vector<uint8_t> frameB(64 * 64, 200);
+    std::array<hisn::BoundingBox, 16> out{};
+    hisn::FrameTimings t{};
+
+    // Feed 12 alternating dynamic frames: expect detector on frames 0 and 6 (2 runs), 10 predicted frames.
+    for (int f = 0; f < 12; ++f) {
+        const auto& luma = (f % 2 == 0) ? frameA : frameB;
+        engine.processFrame(luma, {}, out, t);
+        expect(!t.skippedByGate, f == 0 ? "Cadence frame 0 passes Level 0" : "Cadence dynamic frame passes Level 0");
+    }
+    expect(engine.detectorRuns() == 2 && engine.trackedFrames() == 10,
+           "HisnEngine runs detector every 6 frames (2 detectorRuns, 10 trackedFrames over 12 frames)");
+
+    // Static frames must return 0 additional detector runs.
+    engine.tracker().resetStats();
+    engine.processFrame(frameB, {}, out, t); // identical to frame 11
+    engine.processFrame(frameB, {}, out, t);
+    expect(t.skippedByGate && engine.detectorRuns() == 0 && engine.trackedFrames() == 0,
+           "Level 0 static screen produces 0 detector runs and 0 tracked frames");
+
+    // Reading mode must also return 0 detector runs.
+    cfg.readingMode = true;
+    engine.setConfig(cfg);
+    engine.processFrame(frameA, {}, out, t);
+    expect(t.skippedByGate && engine.detectorRuns() == 0,
+           "Level 0 reading mode produces 0 detector runs");
+}
+
 } // namespace
 
 int main() {
@@ -244,6 +392,10 @@ int main() {
     testLevel0Gate();
     testImageHashCache();
     testEvaluateRgbaImage();
+    testByteTrackerConstantVelocity();
+    testByteTrackerTwoStageAssociation();
+    testByteTrackerOcclusionAndReset();
+    testEngineCadenceAndLevel0Gate();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

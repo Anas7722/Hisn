@@ -13,11 +13,22 @@ float elapsedMs(Clock::time_point start, Clock::time_point end) noexcept {
     return std::chrono::duration<float, std::milli>(end - start).count();
 }
 
+TrackerConfig makeTrackerConfig(const EngineConfig& cfg) noexcept {
+    TrackerConfig tc{};
+    tc.detectInterval = cfg.detectInterval;
+    tc.highScoreThreshold = cfg.scoreThreshold;
+    tc.lowScoreThreshold = std::min(cfg.trackerLowScoreThreshold, cfg.scoreThreshold);
+    tc.matchIouThreshold = cfg.trackerMatchIouThreshold;
+    tc.maxMissed = cfg.trackerMaxMissed;
+    return tc;
+}
+
 } // namespace
 
 HisnEngine::HisnEngine(EngineConfig config)
     : config_(config),
       nms_(4096),
+      tracker_(makeTrackerConfig(config_)),
       hashCache_(512, 4) {
     const std::size_t side = config_.inputSize > 0 ? config_.inputSize : 320u;
     evalInputRgb_.resize(side * side * 3u);
@@ -32,6 +43,7 @@ HisnEngine::~HisnEngine() {
 
 void HisnEngine::setConfig(const EngineConfig& config) noexcept {
     config_ = config;
+    tracker_.setConfig(makeTrackerConfig(config_));
 }
 
 bool HisnEngine::initialize(const std::string& modelPath, const FallbackPolicy& policy) {
@@ -84,6 +96,19 @@ size_t HisnEngine::processFrame(std::span<const uint8_t> luma64,
     const auto t2 = Clock::now();
     timings.preprocessMs = elapsedMs(t1, t2);
 
+    // ByteTrack cadence: on intermediate frames, predict existing tracks with zero detector calls.
+    if (!tracker_.shouldRunDetector()) {
+        const size_t outCount = tracker_.predict(outBoxes);
+        const auto t3 = Clock::now();
+        timings.inferenceMs = 0.0f;
+        timings.trackerMs = elapsedMs(t2, t3);
+        timings.postprocessMs = timings.trackerMs;
+        timings.detectorRan = false;
+        timings.blurMs = 0.0f;
+        timings.totalMs = elapsedMs(tStart, t3);
+        return outCount;
+    }
+
     // Hybrid inference (NPU -> GPU -> CPU).
     const size_t rawCount = inference_.infer(inputRgb, rawCandidates_);
     const auto t3 = Clock::now();
@@ -98,13 +123,23 @@ size_t HisnEngine::processFrame(std::span<const uint8_t> luma64,
         }
     }
 
-    const size_t outCount = nms_.apply(
+    // Keep low-score candidates above trackerLowScoreThreshold so ByteTrack stage 2 can recover tracks.
+    const float nmsScoreFloor = std::min(config_.scoreThreshold, config_.trackerLowScoreThreshold);
+    const size_t maxNmsOut = std::min(evalOutBoxes_.size(), ByteTracker::kMaxDetections);
+    const size_t nmsCount = nms_.apply(
         std::span<const BoundingBox>(filteredCandidates_.data(), enabledCount),
-        config_.scoreThreshold,
+        nmsScoreFloor,
         config_.iouThreshold,
+        std::span<BoundingBox>(evalOutBoxes_.data(), maxNmsOut));
+    const auto tNms = Clock::now();
+
+    const size_t outCount = tracker_.update(
+        std::span<const BoundingBox>(evalOutBoxes_.data(), nmsCount),
         outBoxes);
     const auto t4 = Clock::now();
+    timings.trackerMs = elapsedMs(tNms, t4);
     timings.postprocessMs = elapsedMs(t3, t4);
+    timings.detectorRan = true;
 
     // Dual Kawase Blur dispatch timing executes on the Vulkan overlay surface on device.
     timings.blurMs = 0.0f;

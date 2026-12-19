@@ -50,9 +50,11 @@ struct FrameTimings {
     float preprocessMs = 0.0f;
     float inferenceMs = 0.0f;
     float postprocessMs = 0.0f;
+    float trackerMs = 0.0f;
     float blurMs = 0.0f;
     float totalMs = 0.0f;
     bool skippedByGate = false;
+    bool detectorRan = false;
 };
 
 enum class ImageEvalStatus : int32_t {
@@ -77,6 +79,10 @@ struct EngineConfig {
     float scoreThreshold = 0.45f;
     float iouThreshold = 0.50f;
     uint32_t maxBoxes = 64;
+    uint32_t detectInterval = 6;            // run detector every N frames (5-8 per ADR-0004)
+    float trackerLowScoreThreshold = 0.20f; // ByteTrack stage 2 recovery threshold
+    float trackerMatchIouThreshold = 0.30f; // ByteTrack minimum IoU for matching
+    uint32_t trackerMaxMissed = 12;         // frames before expiring unmatched tracks
     bool readingMode = false;
     std::array<bool, static_cast<std::size_t>(ClassId::Count)> enabledClasses{
         true, true, true, true, true, true

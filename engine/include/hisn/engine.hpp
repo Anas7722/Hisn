@@ -3,6 +3,7 @@
 #include "hisn/image_hash_cache.hpp"
 #include "hisn/inference_engine.hpp"
 #include "hisn/nms.hpp"
+#include "hisn/tracker.hpp"
 #include "hisn/types.hpp"
 #include "hisn/vulkan_pipeline.hpp"
 
@@ -51,12 +52,21 @@ public:
     VulkanPipeline& vulkan() noexcept { return vulkan_; }
     ImageHashCache& hashCache() noexcept { return hashCache_; }
     const ImageHashCache& hashCache() const noexcept { return hashCache_; }
+    ByteTracker& tracker() noexcept { return tracker_; }
+    const ByteTracker& tracker() const noexcept { return tracker_; }
+    void resetTracker() noexcept { tracker_.reset(); }
+
+    uint64_t detectorRuns() const noexcept { return tracker_.stats().detectorRuns; }
+    uint64_t trackedFrames() const noexcept { return tracker_.stats().trackedFrames; }
+    uint32_t activeTracks() const noexcept { return tracker_.activeTrackCount(); }
+    float lastTrackerMs() const noexcept { return tracker_.stats().lastTrackerMs; }
 
 private:
     EngineConfig config_;
     VulkanPipeline vulkan_;
     InferenceEngine inference_;
     NonMaxSuppression nms_;
+    ByteTracker tracker_;
     ImageHashCache hashCache_;
     float lastDecisionMs_ = 0.0f;
     std::vector<float> evalInputRgb_;
