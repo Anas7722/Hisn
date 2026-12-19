@@ -113,6 +113,18 @@ fun HisnBrowserScreen(
                         val pageRef = currentUrl
                         engineExecutor.execute {
                             try {
+                                val jsUrl = JSONObject.quote(url)
+                                if (!engine.isModelLoaded()) {
+                                    // Fail-closed: keep image blurred when engine is not yet initialized.
+                                    verdictMap[url] = "blur"
+                                    webRef.post {
+                                        webRef.evaluateJavascript(
+                                            "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                }
                                 val fetched = fetchImageBytes(
                                     url,
                                     mapOf(
@@ -120,12 +132,22 @@ fun HisnBrowserScreen(
                                         "Referer" to pageRef,
                                         "Accept" to "image/*"
                                     )
-                                ) ?: return@execute
+                                )
+                                if (fetched == null) {
+                                    // Fail-closed: never unblur when fetching fails.
+                                    verdictMap[url] = "blur"
+                                    webRef.post {
+                                        webRef.evaluateJavascript(
+                                            "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                }
                                 val status = engine.evaluateImageBytes(fetched.first)
-                                val safe = BrowserShieldPolicy.verdictIsSafe(status)
+                                val safe = engine.isModelLoaded() && BrowserShieldPolicy.verdictIsSafe(status)
                                 val nextState = if (safe) "safe" else "blur"
                                 verdictMap[url] = nextState
-                                val jsUrl = JSONObject.quote(url)
                                 webRef.post {
                                     if (safe) safeCount += 1 else blurredCount += 1
                                     cacheHits = engine.cacheHits()
@@ -134,6 +156,16 @@ fun HisnBrowserScreen(
                                     onStatsChanged()
                                     webRef.evaluateJavascript(
                                         "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'$nextState');}",
+                                        null
+                                    )
+                                }
+                            } catch (_: Exception) {
+                                // Fail-closed on any unexpected error.
+                                verdictMap[url] = "blur"
+                                val jsUrl = JSONObject.quote(url)
+                                webRef.post {
+                                    webRef.evaluateJavascript(
+                                        "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
                                         null
                                     )
                                 }
@@ -208,7 +240,19 @@ fun HisnBrowserScreen(
                         mime = "image/png"
                     } else {
                         if (pageExcluded) return null
-                        val fetched = fetchImageBytes(reqUrl, req.requestHeaders) ?: return null
+                        val fetched = fetchImageBytes(reqUrl, req.requestHeaders)
+                        if (fetched == null) {
+                            // Fail-closed: keep DOM element blurred when intercept fetch fails.
+                            verdictMap[reqUrl] = "blur"
+                            val jsUrl = JSONObject.quote(reqUrl)
+                            view?.post {
+                                view.evaluateJavascript(
+                                    "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
+                                    null
+                                )
+                            }
+                            return null
+                        }
                         bytes = fetched.first
                         mime = fetched.second
                     }
@@ -229,11 +273,22 @@ fun HisnBrowserScreen(
                         verdictMap.putIfAbsent(reqUrl, "blur")
                         engineExecutor.execute {
                             try {
+                                val jsUrl = JSONObject.quote(reqUrl)
+                                if (!engine.isModelLoaded()) {
+                                    // Fail-closed: keep image blurred when engine is not initialized.
+                                    verdictMap[reqUrl] = "blur"
+                                    view?.post {
+                                        view.evaluateJavascript(
+                                            "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                }
                                 val status = engine.evaluateImageBytes(bytes)
-                                val safe = BrowserShieldPolicy.verdictIsSafe(status)
+                                val safe = engine.isModelLoaded() && BrowserShieldPolicy.verdictIsSafe(status)
                                 val nextState = if (safe) "safe" else "blur"
                                 verdictMap[reqUrl] = nextState
-                                val jsUrl = JSONObject.quote(reqUrl)
                                 view?.post {
                                     if (safe) safeCount += 1 else blurredCount += 1
                                     cacheHits = engine.cacheHits()
@@ -242,6 +297,15 @@ fun HisnBrowserScreen(
                                     onStatsChanged()
                                     view.evaluateJavascript(
                                         "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'$nextState');}",
+                                        null
+                                    )
+                                }
+                            } catch (_: Exception) {
+                                verdictMap[reqUrl] = "blur"
+                                val jsUrl = JSONObject.quote(reqUrl)
+                                view?.post {
+                                    view.evaluateJavascript(
+                                        "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'blur');}",
                                         null
                                     )
                                 }

@@ -72,6 +72,9 @@ object BrowserShieldPolicy {
                   document.querySelectorAll('[data-hisn]').forEach(function(el){
                     el.setAttribute('data-hisn','safe');
                   });
+                  document.querySelectorAll('[data-hisn-bg]').forEach(function(el){
+                    el.setAttribute('data-hisn-bg','safe');
+                  });
                 })();
             """.trimIndent()
         }
@@ -79,7 +82,7 @@ object BrowserShieldPolicy {
         val extraVideoRule = if (readingMode) "opacity:0.15 !important;" else ""
         return """
             (function(){
-              var css='img:not([data-hisn="safe"]):not([data-hisn="skip"]),video:not([data-hisn="safe"]){filter:blur(${radius}px) !important;transition:filter 100ms ease !important;${extraVideoRule}}';
+              var css='img:not([data-hisn="safe"]):not([data-hisn="skip"]),video:not([data-hisn="safe"]),[data-hisn-bg="blur"]{filter:blur(${radius}px) grayscale(100%) !important;transition:filter 100ms ease !important;${extraVideoRule}}';
               var s=document.getElementById('hisn-shield-style');
               if(!s){
                 s=document.createElement('style');
@@ -94,9 +97,11 @@ object BrowserShieldPolicy {
 
     /**
      * Installs a HaramBlur-inspired synchronous DOM observer:
-     * - Watches childList, subtree, and src/srcset/data-src attribute changes (lazy-loaded images).
+     * - Watches childList, subtree, and src/srcset/data-src/style/class/poster changes.
      * - Resets data-hisn to "blur" immediately whenever an <img> receives a new src (zero flash).
-     * - Skips tiny UI icons (< 48x48 once loaded) so toolbars stay readable and GPU isn't wasted.
+     * - Evaluates data: URLs instead of skipping them (fail-closed when engine hasn't cleared them).
+     * - Catches CSS background-image URLs and keeps <video> elements blurred by default.
+     * - Skips tiny UI icons (< 32x32) ONLY when img.complete && img.naturalHeight > 0.
      * - Exposes __hisnApplyUrlVerdict(url, state) for targeted updates without full DOM rescans.
      */
     fun buildImageObserverJs(): String = """
@@ -104,20 +109,30 @@ object BrowserShieldPolicy {
           if(window.__hisnObserverInstalled) return;
           window.__hisnObserverInstalled=true;
 
-          var MIN_DIM = 40;
+          var MIN_DIM = 32;
 
           function isTinyIcon(img){
-            if(!img.complete) return false;
+            if(!img.complete || !(img.naturalHeight > 0)) return false;
             var w = img.naturalWidth || 0;
             var h = img.naturalHeight || 0;
-            if(w === 0 && h === 0) return false;
             return (w < MIN_DIM && h < MIN_DIM);
+          }
+
+          function extractBgUrl(el){
+            if(!el || el.nodeType !== 1 || typeof window.getComputedStyle !== 'function') return '';
+            var bg = window.getComputedStyle(el).backgroundImage || '';
+            if(!bg || bg === 'none' || bg.indexOf('url(') === -1) return '';
+            var m = bg.match(/url\((['"]?)(.*?)\1\)/i);
+            return (m && m[2]) ? m[2].trim() : '';
           }
 
           function applyToImg(img){
             if(!window.HisnShieldBridge) return;
             var src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
-            if(!src || src.indexOf('data:') === 0) return;
+            if(!src){
+              img.setAttribute('data-hisn', 'blur');
+              return;
+            }
 
             var prevSrc = img.getAttribute('data-hisn-src') || '';
             if(prevSrc !== src){
@@ -127,6 +142,16 @@ object BrowserShieldPolicy {
 
             if(isTinyIcon(img)){
               img.setAttribute('data-hisn', 'skip');
+              return;
+            }
+
+            // Fail-closed for inline data: images (never skip without explicit safe verdict).
+            if(src.indexOf('data:') === 0){
+              var dataState = window.HisnShieldBridge.getImageState(src);
+              img.setAttribute('data-hisn', (dataState === 'safe') ? 'safe' : 'blur');
+              if(dataState === 'unknown' && typeof window.HisnShieldBridge.requestEvaluation === 'function'){
+                window.HisnShieldBridge.requestEvaluation(src);
+              }
               return;
             }
 
@@ -141,16 +166,52 @@ object BrowserShieldPolicy {
             }
           }
 
-          window.__hisnApplyVerdicts = function(){
-            var imgs = document.querySelectorAll('img');
-            for(var i=0;i<imgs.length;i++){
-              applyToImg(imgs[i]);
+          function applyToVideo(video){
+            if(!video || video.nodeType !== 1) return;
+            // Keep <video> blurred by default while video shield is active.
+            video.setAttribute('data-hisn', 'blur');
+            var poster = video.getAttribute('poster') || '';
+            if(poster && window.HisnShieldBridge){
+              video.setAttribute('data-hisn-poster', poster);
+              var pState = window.HisnShieldBridge.getImageState(poster);
+              if(pState === 'unknown' && typeof window.HisnShieldBridge.requestEvaluation === 'function'){
+                window.HisnShieldBridge.requestEvaluation(poster);
+              }
             }
-          };
+          }
+
+          function applyToBg(el){
+            if(!window.HisnShieldBridge || !el || el.nodeType !== 1) return;
+            var bgUrl = extractBgUrl(el);
+            if(!bgUrl){
+              if(el.hasAttribute('data-hisn-bg')) el.removeAttribute('data-hisn-bg');
+              if(el.hasAttribute('data-hisn-bg-src')) el.removeAttribute('data-hisn-bg-src');
+              return;
+            }
+            var prev = el.getAttribute('data-hisn-bg-src') || '';
+            if(prev !== bgUrl){
+              el.setAttribute('data-hisn-bg-src', bgUrl);
+              el.setAttribute('data-hisn-bg', 'blur');
+            }
+            if(bgUrl.indexOf('data:') === 0){
+              var ds = window.HisnShieldBridge.getImageState(bgUrl);
+              el.setAttribute('data-hisn-bg', (ds === 'safe') ? 'safe' : 'blur');
+              return;
+            }
+            var state = window.HisnShieldBridge.getImageState(bgUrl);
+            if(state === 'safe'){
+              el.setAttribute('data-hisn-bg', 'safe');
+            } else {
+              el.setAttribute('data-hisn-bg', 'blur');
+              if(state === 'unknown' && typeof window.HisnShieldBridge.requestEvaluation === 'function'){
+                window.HisnShieldBridge.requestEvaluation(bgUrl);
+              }
+            }
+          }
 
           window.__hisnApplyUrlVerdict = function(targetUrl, state){
-            var imgs = document.querySelectorAll('img');
             var next = (state === 'safe') ? 'safe' : 'blur';
+            var imgs = document.querySelectorAll('img');
             for(var i=0;i<imgs.length;i++){
               var img = imgs[i];
               var src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
@@ -159,18 +220,30 @@ object BrowserShieldPolicy {
                 img.setAttribute('data-hisn', isTinyIcon(img) ? 'skip' : next);
               }
             }
+            var bgs = document.querySelectorAll('[data-hisn-bg-src]');
+            for(var j=0;j<bgs.length;j++){
+              if(bgs[j].getAttribute('data-hisn-bg-src') === targetUrl){
+                bgs[j].setAttribute('data-hisn-bg', next);
+              }
+            }
           };
 
           document.addEventListener('load', function(e){
-            if(e.target && e.target.tagName === 'IMG'){
+            if(!e.target) return;
+            if(e.target.tagName === 'IMG'){
               applyToImg(e.target);
+            } else if(e.target.tagName === 'VIDEO'){
+              applyToVideo(e.target);
             }
           }, true);
 
           var io = (typeof IntersectionObserver === 'function')
             ? new IntersectionObserver(function(entries){
                 for(var i=0;i<entries.length;i++){
-                  if(entries[i].isIntersecting) applyToImg(entries[i].target);
+                  if(!entries[i].isIntersecting) continue;
+                  var t = entries[i].target;
+                  if(t.tagName === 'IMG') applyToImg(t);
+                  else if(t.tagName === 'VIDEO') applyToVideo(t);
                 }
               }, { rootMargin: '200px' })
             : null;
@@ -183,27 +256,58 @@ object BrowserShieldPolicy {
             }
           }
 
+          function watchVideo(video){
+            applyToVideo(video);
+            if(io && !video.__hisnWatched){
+              video.__hisnWatched = true;
+              io.observe(video);
+            }
+          }
+
           window.__hisnApplyVerdicts = function(){
             var imgs = document.querySelectorAll('img');
             for(var i=0;i<imgs.length;i++){
               watchImg(imgs[i]);
+            }
+            var videos = document.querySelectorAll('video');
+            for(var v=0;v<videos.length;v++){
+              watchVideo(videos[v]);
+            }
+            var styled = document.querySelectorAll('[style*="background"]');
+            for(var b=0;b<styled.length;b++){
+              applyToBg(styled[b]);
             }
           };
 
           var obs = new MutationObserver(function(mutations){
             for(var i=0;i<mutations.length;i++){
               var m = mutations[i];
-              if(m.type === 'attributes' && m.target && m.target.tagName === 'IMG'){
-                watchImg(m.target);
+              if(m.type === 'attributes' && m.target){
+                if(m.target.tagName === 'IMG'){
+                  watchImg(m.target);
+                } else if(m.target.tagName === 'VIDEO'){
+                  watchVideo(m.target);
+                } else {
+                  applyToBg(m.target);
+                }
               } else if(m.type === 'childList'){
                 for(var j=0;j<m.addedNodes.length;j++){
                   var node = m.addedNodes[j];
                   if(!node || node.nodeType !== 1) continue;
                   if(node.tagName === 'IMG'){
                     watchImg(node);
-                  } else if(node.querySelectorAll){
-                    var nested = node.querySelectorAll('img');
-                    for(var k=0;k<nested.length;k++) watchImg(nested[k]);
+                  } else if(node.tagName === 'VIDEO'){
+                    watchVideo(node);
+                  } else {
+                    applyToBg(node);
+                    if(node.querySelectorAll){
+                      var nestedImgs = node.querySelectorAll('img');
+                      for(var k=0;k<nestedImgs.length;k++) watchImg(nestedImgs[k]);
+                      var nestedVideos = node.querySelectorAll('video');
+                      for(var nv=0;nv<nestedVideos.length;nv++) watchVideo(nestedVideos[nv]);
+                      var nestedBg = node.querySelectorAll('[style*="background"]');
+                      for(var nb=0;nb<nestedBg.length;nb++) applyToBg(nestedBg[nb]);
+                    }
                   }
                 }
               }
@@ -213,7 +317,7 @@ object BrowserShieldPolicy {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['src', 'srcset', 'data-src']
+            attributeFilter: ['src', 'srcset', 'data-src', 'poster', 'style', 'class']
           });
           window.__hisnApplyVerdicts();
           // Periodic lightweight sweep catches SPA/Service-Worker recycled thumbnails.
