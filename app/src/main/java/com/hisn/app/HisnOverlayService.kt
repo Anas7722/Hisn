@@ -10,8 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.RenderEffect
-import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
 import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -24,6 +23,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -34,7 +34,9 @@ import java.io.File
  * System-wide MediaProjection ForegroundService (Phase 3).
  *
  * Hot-path guarantees:
- * - Zero-copy ImageReader backed by HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE.
+ * - Interim documented fallback (per AGENTS.md): ImageReader uses
+ *   USAGE_GPU_SAMPLED_IMAGE | USAGE_CPU_READ_OFTEN until Vulkan Compute Level 0
+ *   zero-copy binding is wired directly to the GPU buffer.
  * - Zero Bitmap, zero Canvas, and zero per-frame FloatArray allocations.
  * - Fixed pre-allocated View pool transformed via translation/scale (no View re-layout).
  */
@@ -60,6 +62,7 @@ class HisnOverlayService : Service() {
 
     @Volatile private var pendingSceneCut = false
     @Volatile private var isCleaningUp = false
+    private var processedFrames = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -190,12 +193,15 @@ class HisnOverlayService : Service() {
             captureThread = thread
             captureHandler = handler
 
+            // Documented interim fallback (per AGENTS.md) while Vulkan Compute Level 0
+            // zero-copy GPU binding is pending: add CPU_READ_OFTEN so C++ can lock and
+            // downsample/preprocess the AHardwareBuffer directly without Kotlin Bitmaps.
             val reader = ImageReader.newInstance(
                 capW,
                 capH,
                 PixelFormat.RGBA_8888,
                 3,
-                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_CPU_READ_OFTEN
             )
             imageReader = reader
 
@@ -213,6 +219,7 @@ class HisnOverlayService : Service() {
                 )
                 nativeEngine = engine
                 activeBackend = engine.activeBackend()
+                statusNote = FALLBACK_STATUS_NOTE
             }
 
             reader.setOnImageAvailableListener({ ir ->
@@ -252,6 +259,16 @@ class HisnOverlayService : Service() {
                 try {
                     val engine = nativeEngine
                     if (engine != null) {
+                        if (!engine.isModelLoaded()) {
+                            val modelFile = File(
+                                getExternalFilesDir(null),
+                                "yolo11n_android_litert_optimized.tflite"
+                            )
+                            if (modelFile.exists()) {
+                                engine.initialize(modelFile.absolutePath)
+                                activeBackend = engine.activeBackend()
+                            }
+                        }
                         val forceCut = pendingSceneCut
                         pendingSceneCut = false
                         boxCount = engine.processOverlayHardwareBuffer(
@@ -267,11 +284,7 @@ class HisnOverlayService : Service() {
                         activeTracks = engine.overlayActiveTracks()
                         level0Skipped = engine.overlayLevel0Skipped()
                         lastTrackerMs = engine.overlayLastTrackerMs()
-                        if (detectorRuns == 0L && level0Skipped == 0L) {
-                            statusNote = "ملاحظة: المخزن المؤقت للعرض على GPU فقط (USAGE_GPU_SAMPLED_IMAGE) دون ربط Vulkan Compute Level 0 بعد، لذلك قد لا تُمرَّر البكسلات للكاشف حالياً."
-                        } else {
-                            statusNote = null
-                        }
+                        statusNote = FALLBACK_STATUS_NOTE
                     }
                 } finally {
                     hb.close()
@@ -284,6 +297,13 @@ class HisnOverlayService : Service() {
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000f
         lastFrameMs = elapsedMs
         activeBoxes = boxCount
+        processedFrames += 1L
+        if (processedFrames == 1L || processedFrames % LOG_INTERVAL_FRAMES == 0L) {
+            Log.i(
+                LOG_TAG,
+                "frame=$processedFrames det=$detectorRuns tracked=$trackedFrames skip=$level0Skipped boxes=$boxCount ms=${"%.2f".format(elapsedMs)}"
+            )
+        }
 
         // Reuse pre-allocated snapshot buffer (zero per-frame heap allocations).
         if (overlayRoot != null) {
@@ -307,6 +327,10 @@ class HisnOverlayService : Service() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
+        val density = resources.displayMetrics.density
+        val cornerRadiusPx = 12f * density
+        val strokeWidthPx = (1f * density).toInt().coerceAtLeast(1)
+
         val root = FrameLayout(this)
         blurViews.clear()
         for (i in 0 until OVERLAY_POOL_SIZE) {
@@ -314,11 +338,13 @@ class HisnOverlayService : Service() {
                 visibility = View.GONE
                 pivotX = 0f
                 pivotY = 0f
-                setBackgroundColor(Color.argb(210, 20, 24, 30))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRenderEffect(
-                        RenderEffect.createBlurEffect(28f, 28f, Shader.TileMode.CLAMP)
-                    )
+                // High-opacity frosted dark privacy shield with subtle border so detected
+                // regions are unmistakably obscured over underlying apps (e.g. YouTube).
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = cornerRadiusPx
+                    setColor(Color.parseColor("#EB12161C"))
+                    setStroke(strokeWidthPx, Color.parseColor("#55FFFFFF"))
                 }
             }
             val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX)
@@ -465,6 +491,10 @@ class HisnOverlayService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_READING_MODE = "reading_mode"
 
+        private const val LOG_TAG = "HisnOverlay"
+        private const val LOG_INTERVAL_FRAMES = 30L
+        private const val FALLBACK_STATUS_NOTE =
+            "مسار احتياطي مباشر (AHardwareBuffer CPU_READ -> C++ LiteRT)"
         private const val CHANNEL_ID = "hisn_overlay_channel"
         private const val NOTIFICATION_ID = 3001
         private const val OVERLAY_POOL_SIZE = 16
