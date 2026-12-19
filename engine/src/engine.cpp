@@ -158,6 +158,10 @@ std::size_t HisnEngine::packTrackedBoxes(std::span<const TrackedBox> tracks,
         if (!tb.confirmed) {
             continue;
         }
+        // Keep packed boxes and live-color mosaic arrays strictly 1:1 aligned.
+        if (!(tb.box.x2 > tb.box.x1 && tb.box.y2 > tb.box.y1)) {
+            continue;
+        }
         const std::size_t base = written * kPackedOverlayBoxFloats;
         outPacked[base + 0] = tb.box.x1;
         outPacked[base + 1] = tb.box.y1;
@@ -181,11 +185,13 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
         tracker_.reset();
         motionSeenSinceLastDetect_ = false;
         staticStreak_ = 0;
+        cachedOverlayMosaicCount_ = 0;
     }
 
     if (readingMode || config_.readingMode) {
         motionSeenSinceLastDetect_ = false;
         staticStreak_ = 0;
+        cachedOverlayMosaicCount_ = 0;
         timings = {};
         timings.skippedByGate = true;
         timings.detectorRan = false;
@@ -195,7 +201,11 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
 
     processFrame(luma64, inputRgb, overlayOutBoxes_, timings);
     if (timings.skippedByGate) {
-        return 0;
+        // Static screen (not reading mode): keep existing confirmed tracks visible with 0 NPU.
+        const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
+        return packTrackedBoxes(
+            std::span<const TrackedBox>(overlayTrackedBoxes_.data(), trackCount),
+            outPacked);
     }
 
     staticStreak_ = 0;
@@ -222,11 +232,13 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
         tracker_.reset();
         motionSeenSinceLastDetect_ = false;
         staticStreak_ = 0;
+        cachedOverlayMosaicCount_ = 0;
     }
 
     if (readingMode || config_.readingMode) {
         motionSeenSinceLastDetect_ = false;
         staticStreak_ = 0;
+        cachedOverlayMosaicCount_ = 0;
         timings.skippedByGate = true;
         timings.detectorRan = false;
         level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
@@ -268,6 +280,16 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
     const auto t1 = Clock::now();
     timings.level0DiffMs = elapsedMs(t0, t1);
 
+    // Auto scene-cut reset on app switch / Recents transition so stale full-screen boxes never linger.
+    const bool autoSceneCut = hasPrevLuma64_ && (changedRatio >= kAutoSceneCutDiffRatio);
+    hasPrevLuma64_ = true;
+    if (autoSceneCut) {
+        tracker_.reset();
+        cachedOverlayMosaicCount_ = 0;
+        motionSeenSinceLastDetect_ = false;
+        staticStreak_ = 0;
+    }
+
     const bool isStatic = (changedRatio < config_.minChangedRatio);
     bool forceSettleDetect = false;
 
@@ -278,11 +300,15 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
             // are detected & mosaicked, then immediately return to 0 NPU static gating.
             forceSettleDetect = true;
         } else {
+            // Keep existing confirmed boxes visible on static frames (zero flicker, 0 NPU).
             timings.skippedByGate = true;
             timings.detectorRan = false;
             level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
             timings.totalMs = elapsedMs(tStart, t1);
-            return 0;
+            const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
+            return packTrackedBoxes(
+                std::span<const TrackedBox>(overlayTrackedBoxes_.data(), trackCount),
+                outPacked);
         }
     } else {
         staticStreak_ = 0;
@@ -462,10 +488,37 @@ std::size_t HisnEngine::processOverlayRgbaBufferWithMosaic(std::span<const uint8
                                                            std::span<float> outPacked,
                                                            std::span<int32_t> outMosaicArgb,
                                                            FrameTimings& timings) noexcept {
+    if (readingMode || config_.readingMode) {
+        cachedOverlayMosaicCount_ = 0;
+        return processOverlayRgbaBuffer(
+            rgba, width, height, strideBytes, true, forceSceneCut, outPacked, timings);
+    }
+
     const std::size_t count = processOverlayRgbaBuffer(
-        rgba, width, height, strideBytes, readingMode, forceSceneCut, outPacked, timings);
-    if (count > 0 && !outMosaicArgb.empty()) {
-        computeBoxMosaicColors(rgba, width, height, strideBytes, outPacked.data(), count, outMosaicArgb);
+        rgba, width, height, strideBytes, false, forceSceneCut, outPacked, timings);
+
+    if (count == 0) {
+        if (!timings.skippedByGate) {
+            cachedOverlayMosaicCount_ = 0;
+        }
+        return 0;
+    }
+
+    if (!outMosaicArgb.empty()) {
+        if (timings.skippedByGate && count == cachedOverlayMosaicCount_) {
+            const std::size_t copyCount = std::min(outMosaicArgb.size(), count * kMosaicCells);
+            for (std::size_t i = 0; i < copyCount; ++i) {
+                outMosaicArgb[i] = cachedOverlayMosaic_[i];
+            }
+        } else {
+            const std::size_t mosaicked = computeBoxMosaicColors(
+                rgba, width, height, strideBytes, outPacked.data(), count, outMosaicArgb);
+            const std::size_t cacheCount = std::min(cachedOverlayMosaic_.size(), mosaicked * kMosaicCells);
+            for (std::size_t i = 0; i < cacheCount; ++i) {
+                cachedOverlayMosaic_[i] = outMosaicArgb[i];
+            }
+            cachedOverlayMosaicCount_ = mosaicked;
+        }
     }
     return count;
 }

@@ -51,6 +51,7 @@ public:
     static constexpr std::size_t kMosaicGrid = 8;
     static constexpr std::size_t kMosaicCells = kMosaicGrid * kMosaicGrid; // 64 ARGB cells per box
     static constexpr uint32_t kSettleStaticFrames = 3; // static frames after motion before 1 settle eval
+    static constexpr float kAutoSceneCutDiffRatio = 0.35f; // auto reset on app switch / Recents
 
     // Processes an overlay frame through Level 0 gate -> cadence -> detector or Kalman predict.
     // Writes confirmed active tracks into `outPacked` (7 floats per box). Zero allocations.
@@ -144,10 +145,13 @@ private:
     std::atomic<uint64_t> level0SkippedCount_{0};
     std::atomic<uint64_t> settleDetectionsCount_{0};
     bool motionSeenSinceLastDetect_ = false;
+    bool hasPrevLuma64_ = false;
     uint32_t staticStreak_ = 0;
     std::array<uint8_t, 64 * 64> overlayLuma64_{};
     std::array<BoundingBox, kMaxOverlayBoxes> overlayOutBoxes_{};
     std::array<TrackedBox, kMaxOverlayBoxes> overlayTrackedBoxes_{};
+    std::array<int32_t, kMaxOverlayBoxes * kMosaicCells> cachedOverlayMosaic_{};
+    std::size_t cachedOverlayMosaicCount_ = 0;
     std::vector<float> evalInputRgb_;
     std::vector<BoundingBox> evalOutBoxes_;
     std::vector<BoundingBox> rawCandidates_;

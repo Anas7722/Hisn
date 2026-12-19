@@ -551,7 +551,16 @@ void testProcessOverlayRgbaBuffer() {
     constexpr uint32_t kH = 64;
     constexpr uint32_t kStride = kW * 4;
     std::vector<uint8_t> rgbaDark(kH * kStride, 40);
-    std::vector<uint8_t> rgbaBright(kH * kStride, 210);
+    // Change ~20% of pixels (> minChangedRatio 0.05, < auto scene-cut 0.35) to simulate scroll/motion.
+    std::vector<uint8_t> rgbaMotion = rgbaDark;
+    for (uint32_t y = 0; y < 13; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const std::size_t idx = y * kStride + x * 4;
+            rgbaMotion[idx + 0] = 210;
+            rgbaMotion[idx + 1] = 210;
+            rgbaMotion[idx + 2] = 210;
+        }
+    }
     std::array<float, 8 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
     hisn::FrameTimings t{};
 
@@ -576,8 +585,8 @@ void testProcessOverlayRgbaBuffer() {
     expect(t.skippedByGate && engine.detectorRuns() == 1 && engine.level0Skipped() == 2,
            "processOverlayRgbaBuffer skips identical static RGBA frame via Level 0");
 
-    // Bright dynamic frame passes Level 0 on intermediate cadence frame (trackedFrames == 1).
-    engine.processOverlayRgbaBuffer(rgbaBright, kW, kH, kStride, false, false, packed, t);
+    // Dynamic motion frame (~20% diff) passes Level 0 on intermediate cadence frame (trackedFrames == 1).
+    engine.processOverlayRgbaBuffer(rgbaMotion, kW, kH, kStride, false, false, packed, t);
     expect(!t.skippedByGate && !t.detectorRan && engine.trackedFrames() == 1,
            "processOverlayRgbaBuffer predicts intermediate dynamic frame with zero detector call");
 
@@ -653,7 +662,16 @@ void testOverlaySettleKeyframe() {
     constexpr uint32_t kH = 64;
     constexpr uint32_t kStride = kW * 4;
     std::vector<uint8_t> frameA(kH * kStride, 40);
-    std::vector<uint8_t> frameB(kH * kStride, 210);
+    // Change ~20% of pixels (> minChangedRatio 0.05, < auto scene-cut 0.35) to simulate scroll/motion.
+    std::vector<uint8_t> frameB = frameA;
+    for (uint32_t y = 0; y < 13; ++y) {
+        for (uint32_t x = 0; x < kW; ++x) {
+            const std::size_t idx = y * kStride + x * 4;
+            frameB[idx + 0] = 210;
+            frameB[idx + 1] = 210;
+            frameB[idx + 2] = 210;
+        }
+    }
     std::array<float, 8 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
     hisn::FrameTimings t{};
 
@@ -693,6 +711,71 @@ void testOverlaySettleKeyframe() {
            "Reading mode suppresses settle keyframe completely");
 }
 
+void testStaticPersistenceAutoSceneCutAndDegeneratePacking() {
+    // 1. Degenerate box is skipped in packTrackedBoxes so mosaic indices stay 1:1 aligned.
+    std::array<hisn::TrackedBox, 2> mixedTracks{{
+        {1u, {0.71f, 0.04f, 0.95f, 0.04f, 0.80f, hisn::ClassId::FemaleFace}, 2, 1, 0, true}, // degenerate (y1==y2)
+        {2u, {0.10f, 0.20f, 0.40f, 0.60f, 0.90f, hisn::ClassId::FemaleFace}, 3, 2, 0, true}, // valid
+    }};
+    std::array<float, 2 * hisn::HisnEngine::kPackedOverlayBoxFloats> packedMixed{};
+    const std::size_t nPacked = hisn::HisnEngine::packTrackedBoxes(mixedTracks, packedMixed);
+    expect(nPacked == 1 && std::fabs(packedMixed[6] - 2.0f) < 1e-6f,
+           "packTrackedBoxes skips degenerate boxes (y1 == y2) to keep mosaic indices aligned");
+
+    // 2. Static Level 0 skip preserves confirmed boxes AND cached mosaic ARGB with 0 detector runs.
+    hisn::EngineConfig cfg{};
+    cfg.diffThreshold = 10;
+    cfg.minChangedRatio = 0.05f;
+    cfg.detectInterval = 6;
+    hisn::HisnEngine engine(cfg);
+
+    constexpr uint32_t kW = 16;
+    constexpr uint32_t kH = 16;
+    constexpr uint32_t kStride = kW * 4;
+    std::vector<uint8_t> redFrame(kH * kStride, 255);
+    for (std::size_t i = 0; i < redFrame.size(); i += 4) {
+        redFrame[i + 0] = 255; redFrame[i + 1] = 0; redFrame[i + 2] = 0; redFrame[i + 3] = 255;
+    }
+    std::vector<uint8_t> blueFrame(kH * kStride, 255);
+    for (std::size_t i = 0; i < blueFrame.size(); i += 4) {
+        blueFrame[i + 0] = 0; blueFrame[i + 1] = 0; blueFrame[i + 2] = 255; blueFrame[i + 3] = 255;
+    }
+
+    std::array<float, 4 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
+    std::array<int32_t, 4 * hisn::HisnEngine::kMosaicCells> mosaic{};
+    hisn::FrameTimings t{};
+
+    // Frame 0: establish scene luma and seed a confirmed track.
+    engine.processOverlayRgbaBufferWithMosaic(redFrame, kW, kH, kStride, false, false, packed, mosaic, t);
+    const hisn::BoundingBox det{0.10f, 0.10f, 0.90f, 0.90f, 0.90f, hisn::ClassId::FemaleFace};
+    std::array<hisn::BoundingBox, 4> tmpOut{};
+    engine.tracker().update(std::span<const hisn::BoundingBox>{&det, 1}, tmpOut);
+    const uint64_t detRunsBefore = engine.detectorRuns();
+
+    // Frame 1 (static red): skipped by Level 0 (0 extra detector runs), keeps box & caches red mosaic.
+    // Force a non-static check first to populate cache? Wait: frame 1 is static skip, so it computes once
+    // because cachedOverlayMosaicCount_ == 0 != count (1).
+    const std::size_t n1 = engine.processOverlayRgbaBufferWithMosaic(
+        redFrame, kW, kH, kStride, false, false, packed, mosaic, t);
+    expect(t.skippedByGate && n1 == 1 && engine.detectorRuns() == detRunsBefore &&
+               mosaic[0] == static_cast<int32_t>(0xFFFF0000u),
+           "Static Level 0 skip preserves confirmed box and live red mosaic with 0 extra detector runs");
+
+    // Frame 2 (static red again): reuses cached red mosaic directly without wiping or detecting.
+    mosaic.fill(0);
+    const std::size_t n2 = engine.processOverlayRgbaBufferWithMosaic(
+        redFrame, kW, kH, kStride, false, false, packed, mosaic, t);
+    expect(t.skippedByGate && n2 == 1 && engine.detectorRuns() == detRunsBefore &&
+               mosaic[0] == static_cast<int32_t>(0xFFFF0000u),
+           "Repeated static Level 0 skip reuses cached ARGB mosaic without blank flicker");
+
+    // 3. Large frame diff (>= kAutoSceneCutDiffRatio = 0.35) triggers auto scene-cut reset.
+    const std::size_t nCut = engine.processOverlayRgbaBufferWithMosaic(
+        blueFrame, kW, kH, kStride, false, false, packed, mosaic, t);
+    expect(nCut == 0 && engine.activeTracks() == 0 && t.detectorRan,
+           "Auto scene-cut on large frame diff (>=0.35) clears stale tracks immediately");
+}
+
 } // namespace
 
 int main() {
@@ -711,6 +794,7 @@ int main() {
     testProcessOverlayRgbaBuffer();
     testComputeBoxMosaicColors();
     testOverlaySettleKeyframe();
+    testStaticPersistenceAutoSceneCutAndDegeneratePacking();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }
