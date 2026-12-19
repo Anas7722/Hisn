@@ -1,0 +1,463 @@
+package com.hisn.app
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.hardware.HardwareBuffer
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import java.io.File
+
+/**
+ * System-wide MediaProjection ForegroundService (Phase 3).
+ *
+ * Hot-path guarantees:
+ * - Zero-copy ImageReader backed by HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE.
+ * - Zero Bitmap, zero Canvas, and zero per-frame FloatArray allocations.
+ * - Fixed pre-allocated View pool transformed via translation/scale (no View re-layout).
+ */
+class HisnOverlayService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+
+    private var windowManager: WindowManager? = null
+    private var overlayRoot: FrameLayout? = null
+    private val blurViews = ArrayList<View>(OVERLAY_POOL_SIZE)
+
+    private var nativeEngine: HisnNative? = null
+    private val packedBoxes = FloatArray(HisnNative.MAX_OVERLAY_BOXES * HisnNative.OVERLAY_BOX_STRIDE)
+
+    @Volatile private var pendingSceneCut = false
+    @Volatile private var isCleaningUp = false
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            stopSelf()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SET_READING_MODE -> {
+                val enabled = intent.getBooleanExtra(EXTRA_READING_MODE, false)
+                readingMode = enabled
+                nativeEngine?.updateSettings(
+                    readingMode = enabled,
+                    scoreThreshold = 0.45f,
+                    enabledMask = 0x3F
+                )
+                if (enabled) {
+                    mainHandler.post { hideAllOverlayViews() }
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_RESET_TRACKER -> {
+                pendingSceneCut = true
+                nativeEngine?.resetTracker()
+                mainHandler.post { hideAllOverlayViews() }
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                if (running) {
+                    return START_NOT_STICKY
+                }
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                readingMode = intent.getBooleanExtra(EXTRA_READING_MODE, false)
+
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    lastError = "لم يتم منح إذن التقاط الشاشة"
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                startForegroundProjection()
+                startCapturePipeline(resultCode, resultData)
+                return START_NOT_STICKY
+            }
+            else -> return START_NOT_STICKY
+        }
+    }
+
+    private fun startForegroundProjection() {
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("حصن — الوضع الشامل نشط")
+            .setContentText("معالجة محلية بالكامل (0 سحابة)")
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .build()
+
+        startForeground(
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        )
+    }
+
+    private fun startCapturePipeline(resultCode: Int, resultData: Intent) {
+        try {
+            lastError = null
+            isCleaningUp = false
+
+            val metrics = resources.displayMetrics
+            val screenW = metrics.widthPixels.coerceAtLeast(1)
+            val screenH = metrics.heightPixels.coerceAtLeast(1)
+            val densityDpi = metrics.densityDpi.coerceAtLeast(1)
+
+            // Cap capture dimension to reduce bandwidth while preserving aspect ratio.
+            val maxDim = 720
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(screenW, screenH).toFloat())
+            val capW = (screenW * scale).toInt().coerceAtLeast(64)
+            val capH = (screenH * scale).toInt().coerceAtLeast(64)
+            captureWidth = capW
+            captureHeight = capH
+
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = projectionManager.getMediaProjection(resultCode, resultData)
+            if (projection == null) {
+                lastError = "تعذّر إنشاء MediaProjection"
+                stopSelf()
+                return
+            }
+            mediaProjection = projection
+            projection.registerCallback(projectionCallback, mainHandler)
+
+            if (Settings.canDrawOverlays(this)) {
+                setupOverlayPool(screenW, screenH)
+            } else {
+                lastError = "إذن العرض فوق التطبيقات غير ممنوح (سيعمل التحليل بدون رسم الطمس)"
+            }
+
+            val thread = HandlerThread("HisnOverlayCapture")
+            thread.start()
+            val handler = Handler(thread.looper)
+            captureThread = thread
+            captureHandler = handler
+
+            val reader = ImageReader.newInstance(
+                capW,
+                capH,
+                PixelFormat.RGBA_8888,
+                3,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+            )
+            imageReader = reader
+
+            handler.post {
+                val engine = HisnNative(inputSize = 320)
+                val modelFile = File(
+                    getExternalFilesDir(null),
+                    "yolo11n_android_litert_optimized.tflite"
+                )
+                engine.initialize(if (modelFile.exists()) modelFile.absolutePath else "")
+                engine.updateSettings(
+                    readingMode = readingMode,
+                    scoreThreshold = 0.45f,
+                    enabledMask = 0x3F
+                )
+                nativeEngine = engine
+                activeBackend = engine.activeBackend()
+            }
+
+            reader.setOnImageAvailableListener({ ir ->
+                processLatestImage(ir, screenW, screenH)
+            }, handler)
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "HisnOverlayDisplay",
+                capW,
+                capH,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+            running = true
+        } catch (t: Throwable) {
+            lastError = t.message ?: t::class.java.simpleName
+            stopSelf()
+        }
+    }
+
+    private fun processLatestImage(reader: ImageReader, screenW: Int, screenH: Int) {
+        if (isCleaningUp) return
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        val t0 = System.nanoTime()
+        var boxCount = 0
+        try {
+            val hb = image.hardwareBuffer
+            if (hb != null) {
+                try {
+                    val engine = nativeEngine
+                    if (engine != null) {
+                        val forceCut = pendingSceneCut
+                        pendingSceneCut = false
+                        boxCount = engine.processOverlayHardwareBuffer(
+                            buffer = hb,
+                            width = image.width,
+                            height = image.height,
+                            readingMode = readingMode,
+                            forceSceneCut = forceCut,
+                            outBoxes = packedBoxes
+                        )
+                        detectorRuns = engine.overlayDetectorRuns()
+                        trackedFrames = engine.overlayTrackedFrames()
+                        activeTracks = engine.overlayActiveTracks()
+                        level0Skipped = engine.overlayLevel0Skipped()
+                        lastTrackerMs = engine.overlayLastTrackerMs()
+                    }
+                } finally {
+                    hb.close()
+                }
+            }
+        } finally {
+            image.close()
+        }
+
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000f
+        lastFrameMs = elapsedMs
+        activeBoxes = boxCount
+
+        // Copy only final packed coordinates for UI thread view-transform updates.
+        if (overlayRoot != null) {
+            val snapshot = if (boxCount > 0) {
+                packedBoxes.copyOf(boxCount * HisnNative.OVERLAY_BOX_STRIDE)
+            } else {
+                EMPTY_FLOAT_ARRAY
+            }
+            mainHandler.post { updateOverlayPool(snapshot, boxCount, screenW, screenH) }
+        }
+    }
+
+    private fun setupOverlayPool(screenW: Int, screenH: Int) {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val root = FrameLayout(this)
+        blurViews.clear()
+        for (i in 0 until OVERLAY_POOL_SIZE) {
+            val view = View(this).apply {
+                visibility = View.GONE
+                pivotX = 0f
+                pivotY = 0f
+                setBackgroundColor(Color.argb(210, 20, 24, 30))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRenderEffect(
+                        RenderEffect.createBlurEffect(28f, 28f, Shader.TileMode.CLAMP)
+                    )
+                }
+            }
+            val lp = FrameLayout.LayoutParams(BASE_VIEW_PX, BASE_VIEW_PX)
+            root.addView(view, lp)
+            blurViews.add(view)
+        }
+
+        val params = WindowManager.LayoutParams(
+            screenW,
+            screenH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+
+        wm.addView(root, params)
+        overlayRoot = root
+    }
+
+    private fun updateOverlayPool(snapshot: FloatArray, count: Int, screenW: Int, screenH: Int) {
+        if (blurViews.isEmpty()) return
+        val rects = OverlayBoxPoolPolicy.computeOverlayRects(
+            packed = snapshot,
+            count = count,
+            viewportWidth = screenW,
+            viewportHeight = screenH,
+            stride = HisnNative.OVERLAY_BOX_STRIDE,
+            maxBoxes = OVERLAY_POOL_SIZE
+        )
+        for (i in 0 until OVERLAY_POOL_SIZE) {
+            val view = blurViews[i]
+            if (i < rects.size) {
+                val r = rects[i]
+                view.translationX = r.left
+                view.translationY = r.top
+                view.scaleX = (r.width / BASE_VIEW_PX).coerceAtLeast(0.01f)
+                view.scaleY = (r.height / BASE_VIEW_PX).coerceAtLeast(0.01f)
+                if (view.visibility != View.VISIBLE) {
+                    view.visibility = View.VISIBLE
+                }
+            } else if (view.visibility != View.GONE) {
+                view.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun hideAllOverlayViews() {
+        for (i in 0 until blurViews.size) {
+            if (blurViews[i].visibility != View.GONE) {
+                blurViews[i].visibility = View.GONE
+            }
+        }
+        activeBoxes = 0
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "حصن — الوضع الشامل",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "إشعار خدمة حماية الشاشة المحلية"
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    override fun onDestroy() {
+        isCleaningUp = true
+        running = false
+
+        try {
+            virtualDisplay?.release()
+        } catch (_: Throwable) {
+        }
+        virtualDisplay = null
+
+        try {
+            imageReader?.setOnImageAvailableListener(null, null)
+            imageReader?.close()
+        } catch (_: Throwable) {
+        }
+        imageReader = null
+
+        try {
+            mediaProjection?.unregisterCallback(projectionCallback)
+            mediaProjection?.stop()
+        } catch (_: Throwable) {
+        }
+        mediaProjection = null
+
+        val thread = captureThread
+        val handler = captureHandler
+        captureThread = null
+        captureHandler = null
+        if (handler != null) {
+            handler.post {
+                try {
+                    nativeEngine?.close()
+                } catch (_: Throwable) {
+                }
+                nativeEngine = null
+                thread?.quitSafely()
+            }
+        } else {
+            try {
+                nativeEngine?.close()
+            } catch (_: Throwable) {
+            }
+            nativeEngine = null
+            thread?.quitSafely()
+        }
+
+        val root = overlayRoot
+        overlayRoot = null
+        blurViews.clear()
+        if (root != null) {
+            try {
+                windowManager?.removeViewImmediate(root)
+            } catch (_: Throwable) {
+            }
+        }
+        windowManager = null
+
+        activeBoxes = 0
+        activeTracks = 0
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.hisn.app.action.OVERLAY_START"
+        const val ACTION_STOP = "com.hisn.app.action.OVERLAY_STOP"
+        const val ACTION_SET_READING_MODE = "com.hisn.app.action.OVERLAY_SET_READING_MODE"
+        const val ACTION_RESET_TRACKER = "com.hisn.app.action.OVERLAY_RESET_TRACKER"
+
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_READING_MODE = "reading_mode"
+
+        private const val CHANNEL_ID = "hisn_overlay_channel"
+        private const val NOTIFICATION_ID = 3001
+        private const val OVERLAY_POOL_SIZE = 16
+        private const val BASE_VIEW_PX = 100
+        private val EMPTY_FLOAT_ARRAY = FloatArray(0)
+
+        @Volatile var running: Boolean = false
+        @Volatile var readingMode: Boolean = false
+        @Volatile var lastError: String? = null
+        @Volatile var activeBoxes: Int = 0
+        @Volatile var lastFrameMs: Float = 0f
+        @Volatile var captureWidth: Int = 0
+        @Volatile var captureHeight: Int = 0
+        @Volatile var detectorRuns: Long = 0L
+        @Volatile var trackedFrames: Long = 0L
+        @Volatile var activeTracks: Int = 0
+        @Volatile var level0Skipped: Long = 0L
+        @Volatile var lastTrackerMs: Float = 0f
+        @Volatile var activeBackend: String = "None"
+    }
+}

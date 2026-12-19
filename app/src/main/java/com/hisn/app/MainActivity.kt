@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        val tabs = listOf("المتصفح", "الإعدادات", "التشخيص")
+                        val tabs = listOf("المتصفح", "الوضع الشامل", "الإعدادات", "التشخيص")
 
                         Column(
                             modifier = Modifier
@@ -128,6 +128,14 @@ class MainActivity : ComponentActivity() {
                                             .fillMaxSize()
                                             .zIndex(2f)
                                     ) {
+                                        OverlayScreen()
+                                    }
+                                } else if (selectedTab == 2) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(2f)
+                                    ) {
                                         SettingsScreen(
                                             settings = settings,
                                             onSettingsChange = updateSettings,
@@ -137,7 +145,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                         )
                                     }
-                                } else if (selectedTab == 2) {
+                                } else if (selectedTab == 3) {
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxSize()
