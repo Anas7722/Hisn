@@ -2,6 +2,22 @@
 
 All notable changes to **Hisn (حصن)** during the rebuild are documented in this file.
 
+## [Unreleased] — Phase 3 (Rebuild): System-Wide Overlay & Offline ML Pipeline
+
+Tracking Issue: #67
+
+### Added
+- **PR #68 (`feat/phase3-offline-ml-pipeline`):** Offline ML pipeline scaffold under `ml/` (Knowledge Distillation loss math, INT8 QAT config, Hard Negative Mining manifest + FPR calculator, model comparison CLI for `YOLOv11n` / `MobileNetV4-SSD` / `RT-DETR` nano). `15/15` Python `unittest` tests pass (local, Python 3.10.7).
+- **PR #69 (`feat/phase3-bytetrack-kalman-tracker`):** Zero-allocation C++20 `ByteTracker` (constant-velocity Kalman, two-stage IoU association, `kMaxTracks = 64`, detector cadence `detectInterval = 6`, scene-cut `reset()`) wired into `HisnEngine`. `hisn_unit_tests: PASS (0 failures)` on Samsung Galaxy S24 Ultra (`R5CX10ZGK1F`), NDK r27 build with 0 warnings.
+- **PR #70 (`feat/phase3-jni-overlay-frame-pipeline`):** Zero-copy `AHardwareBuffer` JNI frame pipeline (`processOverlayHardwareBuffer`), reading-mode / static-frame skip with 0 detector runs, packed 7-float final boxes (no raw tensors, no per-frame `NewFloatArray`). `hisn_unit_tests: PASS (0 failures)` on S24 Ultra.
+- **PR #71 (`feat/phase3-mediaprojection-overlay-service`):** `MediaProjection` ForegroundService, `ImageReader` with `USAGE_GPU_SAMPLED_IMAGE`, fixed 16-View overlay pool (`RenderEffect` blur on API 31+), and Arabic RTL **الوضع الشامل** tab with live counters. CI `:app:assembleDebug` succeeded; S24 Ultra cold launch `769 ms`, `0` crashes/errors in `logcat` (UI launch and tab navigation only).
+
+### Still Open / Honest Follow-ups (not measured or not done yet)
+- A live interactive `MediaProjection` capture session (needs system consent dialog + overlay permission) and end-to-end 60fps overlay latency are **not measured yet**.
+- Vulkan Compute `Level 0` GPU binding for GPU-only `USAGE_GPU_SAMPLED_IMAGE` buffers is **not implemented yet**; only a CPU-readable `64x64` fallback exists when `CPU_READ_*` usage is declared.
+- True backdrop `Dual Kawase` blur is **not implemented yet**: `RenderEffect.createBlurEffect` on a solid-color `View` blurs the view itself, not the screen behind it.
+- Review follow-ups on PR #71/#70: `stopSelf()` before `startForeground()` on invalid start intent; small `packedBoxes.copyOf(...)` allocation per frame when `boxCount > 0`; minor RTL bidi ordering in `OverlayScreen.kt`; `hisn_jni.cpp` lock flag should match declared `CPU_READ_*` usage.
+- Full Teacher->Student Knowledge Distillation and INT8 QAT training on real datasets has **not been run**; `ml/` is a tested scaffold only. No FPR or accuracy numbers exist yet.
 ## [Unreleased] — Phase 2 (Rebuild): Zero-Leak Embedded Browser
 
 Tracking Issue: #59
