@@ -452,13 +452,15 @@ class HisnOverlayService : Service() {
                 view.scaleX = (r.width / BASE_VIEW_PX).coerceAtLeast(0.01f)
                 view.scaleY = (r.height / BASE_VIEW_PX).coerceAtLeast(0.01f)
                 val cells = mosaicCellsPool[i]
-                val baseColorIdx = i * HisnNative.MOSAIC_CELLS
+                val colorBase = r.sourceIndex * HisnNative.MOSAIC_CELLS
                 synchronized(uiSnapshotLock) {
-                    for (c in 0 until HisnNative.MOSAIC_CELLS) {
-                        val argb = uiSnapshotColors[baseColorIdx + c]
-                        val nextColor = if (argb != 0) argb else FALLBACK_MOSAIC_COLOR
-                        if (cells[c].color != nextColor) {
-                            cells[c].color = nextColor
+                    if (colorBase >= 0 && colorBase + HisnNative.MOSAIC_CELLS <= uiSnapshotColors.size) {
+                        for (c in 0 until HisnNative.MOSAIC_CELLS) {
+                            val argb = uiSnapshotColors[colorBase + c]
+                            val nextColor = if (argb != 0) argb else FALLBACK_MOSAIC_COLOR
+                            if (cells[c].color != nextColor) {
+                                cells[c].color = nextColor
+                            }
                         }
                     }
                 }

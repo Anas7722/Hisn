@@ -11,7 +11,8 @@ data class OverlayRect(
     val height: Float,
     val score: Float,
     val classId: Int,
-    val trackId: Int
+    val trackId: Int,
+    val sourceIndex: Int = 0
 )
 
 object OverlayBoxPoolPolicy {
@@ -68,7 +69,8 @@ object OverlayBoxPoolPolicy {
             height = normH * viewportHeight,
             score = score.coerceIn(0f, 1f),
             classId = rawClassId.toInt(),
-            trackId = rawTrackId.toInt()
+            trackId = rawTrackId.toInt(),
+            sourceIndex = boxIndex
         )
     }
 
