@@ -84,6 +84,8 @@ fun HisnBrowserScreen(
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
 
+            val cachedUserAgent = this.settings.userAgentString
+
             addJavascriptInterface(
                 object {
                     @JavascriptInterface
@@ -92,7 +94,53 @@ fun HisnBrowserScreen(
                         if (BrowserShieldPolicy.isDomainExcluded(currentUrl, s.excludedDomains)) {
                             return "safe"
                         }
-                        return verdictMap[url] ?: "blur"
+                        return verdictMap[url] ?: "unknown"
+                    }
+
+                    @JavascriptInterface
+                    fun requestEvaluation(url: String) {
+                        if (!url.startsWith("https://") && !url.startsWith("http://")) return
+                        if (url.startsWith("https://hisn-test.local/")) return
+                        val s = latestSettings.value
+                        if (BrowserShieldPolicy.isDomainExcluded(currentUrl, s.excludedDomains) ||
+                            BrowserShieldPolicy.isDomainExcluded(url, s.excludedDomains)
+                        ) {
+                            return
+                        }
+                        if (!inFlightUrls.add(url)) return
+                        verdictMap.putIfAbsent(url, "blur")
+                        val webRef = this@apply
+                        val pageRef = currentUrl
+                        engineExecutor.execute {
+                            try {
+                                val fetched = fetchImageBytes(
+                                    url,
+                                    mapOf(
+                                        "User-Agent" to cachedUserAgent,
+                                        "Referer" to pageRef,
+                                        "Accept" to "image/*"
+                                    )
+                                ) ?: return@execute
+                                val status = engine.evaluateImageBytes(fetched.first)
+                                val safe = BrowserShieldPolicy.verdictIsSafe(status)
+                                val nextState = if (safe) "safe" else "blur"
+                                verdictMap[url] = nextState
+                                val jsUrl = JSONObject.quote(url)
+                                webRef.post {
+                                    if (safe) safeCount += 1 else blurredCount += 1
+                                    cacheHits = engine.cacheHits()
+                                    cacheMisses = engine.cacheMisses()
+                                    lastDecisionMs = engine.lastDecisionMs()
+                                    onStatsChanged()
+                                    webRef.evaluateJavascript(
+                                        "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'$nextState');}",
+                                        null
+                                    )
+                                }
+                            } finally {
+                                inFlightUrls.remove(url)
+                            }
+                        }
                     }
                 },
                 "HisnShieldBridge"

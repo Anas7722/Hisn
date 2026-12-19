@@ -104,7 +104,7 @@ object BrowserShieldPolicy {
           if(window.__hisnObserverInstalled) return;
           window.__hisnObserverInstalled=true;
 
-          var MIN_DIM = 48;
+          var MIN_DIM = 40;
 
           function isTinyIcon(img){
             if(!img.complete) return false;
@@ -117,7 +117,7 @@ object BrowserShieldPolicy {
           function applyToImg(img){
             if(!window.HisnShieldBridge) return;
             var src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
-            if(!src) return;
+            if(!src || src.indexOf('data:') === 0) return;
 
             var prevSrc = img.getAttribute('data-hisn-src') || '';
             if(prevSrc !== src){
@@ -135,6 +135,9 @@ object BrowserShieldPolicy {
               img.setAttribute('data-hisn', 'safe');
             } else {
               img.setAttribute('data-hisn', 'blur');
+              if(state === 'unknown' && typeof window.HisnShieldBridge.requestEvaluation === 'function'){
+                window.HisnShieldBridge.requestEvaluation(src);
+              }
             }
           }
 
@@ -164,20 +167,43 @@ object BrowserShieldPolicy {
             }
           }, true);
 
+          var io = (typeof IntersectionObserver === 'function')
+            ? new IntersectionObserver(function(entries){
+                for(var i=0;i<entries.length;i++){
+                  if(entries[i].isIntersecting) applyToImg(entries[i].target);
+                }
+              }, { rootMargin: '200px' })
+            : null;
+
+          function watchImg(img){
+            applyToImg(img);
+            if(io && !img.__hisnWatched){
+              img.__hisnWatched = true;
+              io.observe(img);
+            }
+          }
+
+          window.__hisnApplyVerdicts = function(){
+            var imgs = document.querySelectorAll('img');
+            for(var i=0;i<imgs.length;i++){
+              watchImg(imgs[i]);
+            }
+          };
+
           var obs = new MutationObserver(function(mutations){
             for(var i=0;i<mutations.length;i++){
               var m = mutations[i];
               if(m.type === 'attributes' && m.target && m.target.tagName === 'IMG'){
-                applyToImg(m.target);
+                watchImg(m.target);
               } else if(m.type === 'childList'){
                 for(var j=0;j<m.addedNodes.length;j++){
                   var node = m.addedNodes[j];
                   if(!node || node.nodeType !== 1) continue;
                   if(node.tagName === 'IMG'){
-                    applyToImg(node);
+                    watchImg(node);
                   } else if(node.querySelectorAll){
                     var nested = node.querySelectorAll('img');
-                    for(var k=0;k<nested.length;k++) applyToImg(nested[k]);
+                    for(var k=0;k<nested.length;k++) watchImg(nested[k]);
                   }
                 }
               }
@@ -190,6 +216,8 @@ object BrowserShieldPolicy {
             attributeFilter: ['src', 'srcset', 'data-src']
           });
           window.__hisnApplyVerdicts();
+          // Periodic lightweight sweep catches SPA/Service-Worker recycled thumbnails.
+          window.setInterval(function(){ window.__hisnApplyVerdicts(); }, 1000);
         })();
     """.trimIndent()
 }

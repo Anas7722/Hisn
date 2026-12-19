@@ -39,7 +39,17 @@ bool HisnEngine::initialize(const std::string& modelPath, const FallbackPolicy& 
     vulkan_.initialize(config_.inputSize);
 
     if (!modelPath.empty()) {
-        return inference_.loadModel(modelPath, config_.inputSize, policy);
+        const bool ok = inference_.loadModel(modelPath, config_.inputSize, policy);
+        if (ok) {
+            // Pre-allocate input tensor buffer ONCE to match the loaded model's true input size
+            // (e.g., 640x640 for YOLO11n, 320x320 for 320 models) — zero per-frame allocations.
+            const std::size_t modelSide = inference_.inputSize() > 0 ? inference_.inputSize() : 320u;
+            const std::size_t needed = modelSide * modelSide * 3u;
+            if (evalInputRgb_.size() < needed) {
+                evalInputRgb_.resize(needed);
+            }
+        }
+        return ok;
     }
     return false;
 }
@@ -142,8 +152,10 @@ ImageEvalResult HisnEngine::evaluateRgbaImage(std::span<const uint8_t> rgba,
         return result;
     }
 
-    // Nearest-neighbor resize into pre-allocated normalized CHW RGB buffer [0..1].
-    const uint32_t side = config_.inputSize > 0 ? config_.inputSize : 320u;
+    // Nearest-neighbor resize into pre-allocated normalized CHW RGB buffer [0..1]
+    // matching the loaded model's actual input size (never leave G/B channels uninitialized).
+    const uint32_t side = inference_.inputSize() > 0 ? inference_.inputSize()
+                        : (config_.inputSize > 0 ? config_.inputSize : 320u);
     const std::size_t plane = static_cast<std::size_t>(side) * side;
     if (evalInputRgb_.size() >= plane * 3u) {
         for (uint32_t y = 0; y < side; ++y) {
