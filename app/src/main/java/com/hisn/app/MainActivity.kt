@@ -24,9 +24,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.hisn.app.browser.HisnBrowserScreen
 import com.hisn.app.ui.SettingsScreen
 import java.io.File
@@ -104,74 +106,95 @@ class MainActivity : ComponentActivity() {
                             }
 
                             Box(modifier = Modifier.weight(1f)) {
-                                when (selectedTab) {
-                                    0 -> HisnBrowserScreen(
+                                // Keep WebView mounted across tab switches so open pages & scroll state persist.
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .alpha(if (selectedTab == 0) 1f else 0f)
+                                        .zIndex(if (selectedTab == 0) 1f else 0f)
+                                ) {
+                                    HisnBrowserScreen(
                                         engine = engine,
                                         engineExecutor = bgExecutor,
                                         settings = settings,
+                                        isActiveTab = selectedTab == 0,
                                         onStatsChanged = refreshStats,
                                     )
+                                }
 
-                                    1 -> SettingsScreen(
-                                        settings = settings,
-                                        onSettingsChange = updateSettings,
-                                        onClearCache = {
-                                            engine.clearCache()
-                                            refreshStats()
-                                        },
-                                    )
-
-                                    else -> Column(
+                                if (selectedTab == 1) {
+                                    Surface(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(24.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            .zIndex(2f)
                                     ) {
-                                        Text(
-                                            text = "حصن — التشخيص (المرحلة 2)",
-                                            style = MaterialTheme.typography.headlineSmall
+                                        SettingsScreen(
+                                            settings = settings,
+                                            onSettingsChange = updateSettings,
+                                            onClearCache = {
+                                                engine.clearCache()
+                                                refreshStats()
+                                            },
                                         )
-                                        Text(text = "المسار النشط: $backend")
-                                        Text(text = "Vulkan جاهز: ${if (vulkanReady) "نعم" else "لا"}")
-                                        Text(
-                                            text = "النموذج محمّل: ${if (modelLoaded) "نعم" else "لا (يبقى الطمس المبدئي فعّالاً)"}"
-                                        )
-                                        initMs?.let {
-                                            Text(text = "زمن التهيئة: ${"%.1f".format(it)} ms")
-                                        }
-                                        Text(text = "إصابات الكاش (Cache Hits): $cacheHits")
-                                        Text(text = "إخفاقات الكاش (Cache Misses): $cacheMisses")
-                                        Text(text = "العناصر المخزنة: $cacheSize / 512")
-                                        Text(text = "آخر زمن قرار: ${"%.2f".format(lastDecisionMs)} ms")
+                                    }
+                                } else if (selectedTab == 2) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(2f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(24.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Text(
+                                                text = "حصن — التشخيص (المرحلة 2)",
+                                                style = MaterialTheme.typography.headlineSmall
+                                            )
+                                            Text(text = "المسار النشط: $backend")
+                                            Text(text = "Vulkan جاهز: ${if (vulkanReady) "نعم" else "لا"}")
+                                            Text(
+                                                text = "النموذج محمّل: ${if (modelLoaded) "نعم" else "لا (يبقى الطمس المبدئي فعّالاً)"}"
+                                            )
+                                            initMs?.let {
+                                                Text(text = "زمن التهيئة: ${"%.1f".format(it)} ms")
+                                            }
+                                            Text(text = "إصابات الكاش (Cache Hits): $cacheHits")
+                                            Text(text = "إخفاقات الكاش (Cache Misses): $cacheMisses")
+                                            Text(text = "العناصر المخزنة: $cacheSize / 512")
+                                            Text(text = "آخر زمن قرار: ${"%.2f".format(lastDecisionMs)} ms")
 
-                                        Button(
-                                            enabled = !isInitializing,
-                                            onClick = {
-                                                isInitializing = true
-                                                val modelFile = File(
-                                                    getExternalFilesDir(null),
-                                                    "yolo11n_android_litert_optimized.tflite"
-                                                )
-                                                val path = if (modelFile.exists()) modelFile.absolutePath else ""
-                                                bgExecutor.execute {
-                                                    val t0 = System.nanoTime()
-                                                    engine.initialize(path)
-                                                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
-                                                    val newBackend = engine.activeBackend()
-                                                    val newVulkan = engine.isVulkanReady()
-                                                    val newLoaded = engine.isModelLoaded()
-                                                    runOnUiThread {
-                                                        initMs = elapsedMs
-                                                        backend = newBackend
-                                                        vulkanReady = newVulkan
-                                                        modelLoaded = newLoaded
-                                                        isInitializing = false
-                                                        refreshStats()
+                                            Button(
+                                                enabled = !isInitializing,
+                                                onClick = {
+                                                    isInitializing = true
+                                                    val modelFile = File(
+                                                        getExternalFilesDir(null),
+                                                        "yolo11n_android_litert_optimized.tflite"
+                                                    )
+                                                    val path = if (modelFile.exists()) modelFile.absolutePath else ""
+                                                    bgExecutor.execute {
+                                                        val t0 = System.nanoTime()
+                                                        engine.initialize(path)
+                                                        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                                                        val newBackend = engine.activeBackend()
+                                                        val newVulkan = engine.isVulkanReady()
+                                                        val newLoaded = engine.isModelLoaded()
+                                                        runOnUiThread {
+                                                            initMs = elapsedMs
+                                                            backend = newBackend
+                                                            vulkanReady = newVulkan
+                                                            modelLoaded = newLoaded
+                                                            isInitializing = false
+                                                            refreshStats()
+                                                        }
                                                     }
                                                 }
+                                            ) {
+                                                Text(if (isInitializing) "جاري التهيئة..." else "تهيئة المحرك")
                                             }
-                                        ) {
-                                            Text(if (isInitializing) "جاري التهيئة..." else "تهيئة المحرك")
                                         }
                                     }
                                 }

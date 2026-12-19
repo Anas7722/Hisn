@@ -2,12 +2,14 @@ package com.hisn.app.browser
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,7 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hisn.app.HisnNative
 import com.hisn.app.HisnSettingsState
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
@@ -50,6 +54,7 @@ fun HisnBrowserScreen(
     engine: HisnNative,
     engineExecutor: Executor,
     settings: HisnSettingsState,
+    isActiveTab: Boolean,
     onStatsChanged: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -64,9 +69,10 @@ fun HisnBrowserScreen(
     val latestSettings = remember { mutableStateOf(settings) }
     latestSettings.value = settings
 
-    // Stores only compact verdict strings ("safe"/"blur") keyed by request URL in memory.
+    // Compact in-memory verdict map ("safe"/"blur") and de-duplication set for in-flight URLs.
     // Never logged or persisted.
     val verdictMap = remember { ConcurrentHashMap<String, String>() }
+    val inFlightUrls = remember { ConcurrentHashMap.newKeySet<String>() }
 
     val webView = remember {
         WebView(context).apply {
@@ -154,7 +160,7 @@ fun HisnBrowserScreen(
                         mime = "image/png"
                     } else {
                         if (pageExcluded) return null
-                        val fetched = fetchImageBytes(reqUrl) ?: return null
+                        val fetched = fetchImageBytes(reqUrl, req.requestHeaders) ?: return null
                         bytes = fetched.first
                         mime = fetched.second
                     }
@@ -163,29 +169,36 @@ fun HisnBrowserScreen(
                         verdictMap[reqUrl] = "safe"
                         view?.post {
                             safeCount += 1
+                            val jsUrl = JSONObject.quote(reqUrl)
                             view.evaluateJavascript(
-                                "if(window.__hisnApplyVerdicts){window.__hisnApplyVerdicts();}",
+                                "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'safe');}",
                                 null
                             )
                         }
-                    } else {
-                        // Zero-Leak: keep blurred immediately while evaluating asynchronously
-                        // on the single dedicated engine thread that owns the LiteRT OpenCL context.
-                        verdictMap[reqUrl] = "blur"
+                    } else if (inFlightUrls.add(reqUrl)) {
+                        // HaramBlur-inspired synchronous blur-before-reveal queued onto
+                        // our single Phase 1 C++20/LiteRT OpenCL thread (deduplicated per URL).
+                        verdictMap.putIfAbsent(reqUrl, "blur")
                         engineExecutor.execute {
-                            val status = engine.evaluateImageBytes(bytes)
-                            val safe = BrowserShieldPolicy.verdictIsSafe(status)
-                            verdictMap[reqUrl] = if (safe) "safe" else "blur"
-                            view?.post {
-                                if (safe) safeCount += 1 else blurredCount += 1
-                                cacheHits = engine.cacheHits()
-                                cacheMisses = engine.cacheMisses()
-                                lastDecisionMs = engine.lastDecisionMs()
-                                onStatsChanged()
-                                view.evaluateJavascript(
-                                    "if(window.__hisnApplyVerdicts){window.__hisnApplyVerdicts();}",
-                                    null
-                                )
+                            try {
+                                val status = engine.evaluateImageBytes(bytes)
+                                val safe = BrowserShieldPolicy.verdictIsSafe(status)
+                                val nextState = if (safe) "safe" else "blur"
+                                verdictMap[reqUrl] = nextState
+                                val jsUrl = JSONObject.quote(reqUrl)
+                                view?.post {
+                                    if (safe) safeCount += 1 else blurredCount += 1
+                                    cacheHits = engine.cacheHits()
+                                    cacheMisses = engine.cacheMisses()
+                                    lastDecisionMs = engine.lastDecisionMs()
+                                    onStatsChanged()
+                                    view.evaluateJavascript(
+                                        "if(window.__hisnApplyUrlVerdict){window.__hisnApplyUrlVerdict($jsUrl,'$nextState');}",
+                                        null
+                                    )
+                                }
+                            } finally {
+                                inFlightUrls.remove(reqUrl)
                             }
                         }
                     }
@@ -206,6 +219,11 @@ fun HisnBrowserScreen(
 
             loadUrl(BrowserShieldPolicy.LOCAL_TEST_URL)
         }
+    }
+
+    // Respect Android BACK button inside WebView history before exiting the app.
+    BackHandler(enabled = isActiveTab && webView.canGoBack()) {
+        webView.goBack()
     }
 
     LaunchedEffect(settings.blurRadiusPx, settings.readingMode, settings.excludedDomains) {
@@ -263,7 +281,7 @@ fun HisnBrowserScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (settings.readingMode) "وضع القراءة (0 NPU)" else "طمس مبدئي فعّال",
+                    text = if (settings.readingMode) "وضع القراءة (0 NPU)" else "طمس متزامن فعّال",
                     style = MaterialTheme.typography.labelMedium
                 )
                 Text(
@@ -288,13 +306,30 @@ fun HisnBrowserScreen(
     }
 }
 
-private fun fetchImageBytes(urlString: String): Pair<ByteArray, String>? {
+private fun fetchImageBytes(
+    urlString: String,
+    requestHeaders: Map<String, String>?
+): Pair<ByteArray, String>? {
     return try {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 4000
+            connectTimeout = 5000
+            readTimeout = 5000
             instanceFollowRedirects = true
             requestMethod = "GET"
+            // Forward browser headers so CDNs (YouTube, Google Images, Wikimedia) return real images.
+            requestHeaders?.forEach { (key, value) ->
+                if (key.equals("User-Agent", ignoreCase = true) ||
+                    key.equals("Referer", ignoreCase = true) ||
+                    key.equals("Accept", ignoreCase = true) ||
+                    key.equals("Accept-Language", ignoreCase = true)
+                ) {
+                    setRequestProperty(key, value)
+                }
+            }
+            val cookie = CookieManager.getInstance().getCookie(urlString)
+            if (!cookie.isNullOrEmpty()) {
+                setRequestProperty("Cookie", cookie)
+            }
         }
         try {
             val code = conn.responseCode
@@ -303,7 +338,7 @@ private fun fetchImageBytes(urlString: String): Pair<ByteArray, String>? {
                 ?: "image/jpeg"
             if (!contentType.startsWith("image/")) return null
             val bytes = conn.inputStream.use { input ->
-                val out = java.io.ByteArrayOutputStream()
+                val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
                 var total = 0
                 while (true) {

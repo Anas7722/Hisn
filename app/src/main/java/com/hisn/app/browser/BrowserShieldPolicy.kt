@@ -59,8 +59,9 @@ object BrowserShieldPolicy {
         status == HisnNative.STATUS_SAFE_CACHE_HIT || status == HisnNative.STATUS_UNSAFE_CACHE_HIT
 
     /**
-     * Generates the document-level Blur-by-default stylesheet injector.
-     * Every <img> and <video> starts blurred until explicitly marked data-hisn="safe".
+     * Generates the document-level synchronous Blur-by-default stylesheet injector.
+     * Inspired by HaramBlur's class/state blur style: every <img> and <video> starts
+     * blurred until explicitly marked data-hisn="safe" by our Phase 1 C++20/LiteRT engine.
      */
     fun buildBlurShieldJs(blurRadiusPx: Int, readingMode: Boolean, excluded: Boolean): String {
         if (excluded) {
@@ -78,7 +79,7 @@ object BrowserShieldPolicy {
         val extraVideoRule = if (readingMode) "opacity:0.15 !important;" else ""
         return """
             (function(){
-              var css='img:not([data-hisn="safe"]),video:not([data-hisn="safe"]){filter:blur(${radius}px) !important;transition:filter 120ms ease;${extraVideoRule}}';
+              var css='img:not([data-hisn="safe"]):not([data-hisn="skip"]),video:not([data-hisn="safe"]){filter:blur(${radius}px) !important;transition:filter 100ms ease !important;${extraVideoRule}}';
               var s=document.getElementById('hisn-shield-style');
               if(!s){
                 s=document.createElement('style');
@@ -92,27 +93,102 @@ object BrowserShieldPolicy {
     }
 
     /**
-     * Installs a minimal DOM observer that queries the local bridge for each image verdict.
-     * Only images explicitly marked SAFE are unblurred; everything else stays blurred.
+     * Installs a HaramBlur-inspired synchronous DOM observer:
+     * - Watches childList, subtree, and src/srcset/data-src attribute changes (lazy-loaded images).
+     * - Resets data-hisn to "blur" immediately whenever an <img> receives a new src (zero flash).
+     * - Skips tiny UI icons (< 48x48 once loaded) so toolbars stay readable and GPU isn't wasted.
+     * - Exposes __hisnApplyUrlVerdict(url, state) for targeted updates without full DOM rescans.
      */
     fun buildImageObserverJs(): String = """
         (function(){
           if(window.__hisnObserverInstalled) return;
           window.__hisnObserverInstalled=true;
-          window.__hisnApplyVerdicts=function(){
+
+          var MIN_DIM = 48;
+
+          function isTinyIcon(img){
+            if(!img.complete) return false;
+            var w = img.naturalWidth || 0;
+            var h = img.naturalHeight || 0;
+            if(w === 0 && h === 0) return false;
+            return (w < MIN_DIM && h < MIN_DIM);
+          }
+
+          function applyToImg(img){
             if(!window.HisnShieldBridge) return;
-            var imgs=document.querySelectorAll('img');
+            var src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
+            if(!src) return;
+
+            var prevSrc = img.getAttribute('data-hisn-src') || '';
+            if(prevSrc !== src){
+              img.setAttribute('data-hisn-src', src);
+              img.setAttribute('data-hisn', 'blur');
+            }
+
+            if(isTinyIcon(img)){
+              img.setAttribute('data-hisn', 'skip');
+              return;
+            }
+
+            var state = window.HisnShieldBridge.getImageState(src);
+            if(state === 'safe'){
+              img.setAttribute('data-hisn', 'safe');
+            } else {
+              img.setAttribute('data-hisn', 'blur');
+            }
+          }
+
+          window.__hisnApplyVerdicts = function(){
+            var imgs = document.querySelectorAll('img');
             for(var i=0;i<imgs.length;i++){
-              var img=imgs[i];
-              var src=img.currentSrc||img.src||'';
-              if(!src) continue;
-              var state=window.HisnShieldBridge.getImageState(src);
-              if(state==='safe'){ img.setAttribute('data-hisn','safe'); }
-              else { img.setAttribute('data-hisn','blur'); }
+              applyToImg(imgs[i]);
             }
           };
-          var obs=new MutationObserver(function(){ window.__hisnApplyVerdicts(); });
-          obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
+
+          window.__hisnApplyUrlVerdict = function(targetUrl, state){
+            var imgs = document.querySelectorAll('img');
+            var next = (state === 'safe') ? 'safe' : 'blur';
+            for(var i=0;i<imgs.length;i++){
+              var img = imgs[i];
+              var src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
+              if(src === targetUrl){
+                img.setAttribute('data-hisn-src', src);
+                img.setAttribute('data-hisn', isTinyIcon(img) ? 'skip' : next);
+              }
+            }
+          };
+
+          document.addEventListener('load', function(e){
+            if(e.target && e.target.tagName === 'IMG'){
+              applyToImg(e.target);
+            }
+          }, true);
+
+          var obs = new MutationObserver(function(mutations){
+            for(var i=0;i<mutations.length;i++){
+              var m = mutations[i];
+              if(m.type === 'attributes' && m.target && m.target.tagName === 'IMG'){
+                applyToImg(m.target);
+              } else if(m.type === 'childList'){
+                for(var j=0;j<m.addedNodes.length;j++){
+                  var node = m.addedNodes[j];
+                  if(!node || node.nodeType !== 1) continue;
+                  if(node.tagName === 'IMG'){
+                    applyToImg(node);
+                  } else if(node.querySelectorAll){
+                    var nested = node.querySelectorAll('img');
+                    for(var k=0;k<nested.length;k++) applyToImg(nested[k]);
+                  }
+                }
+              }
+            }
+          });
+          obs.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['src', 'srcset', 'data-src']
+          });
           window.__hisnApplyVerdicts();
         })();
     """.trimIndent()
