@@ -50,6 +50,7 @@ public:
     static constexpr std::size_t kMaxOverlayBoxes = ByteTracker::kMaxTracks;
     static constexpr std::size_t kMosaicGrid = 8;
     static constexpr std::size_t kMosaicCells = kMosaicGrid * kMosaicGrid; // 64 ARGB cells per box
+    static constexpr uint32_t kSettleStaticFrames = 3; // static frames after motion before 1 settle eval
 
     // Processes an overlay frame through Level 0 gate -> cadence -> detector or Kalman predict.
     // Writes confirmed active tracks into `outPacked` (7 floats per box). Zero allocations.
@@ -129,6 +130,7 @@ public:
     uint64_t trackedFrames() const noexcept { return tracker_.stats().trackedFrames; }
     uint32_t activeTracks() const noexcept { return tracker_.activeTrackCount(); }
     uint64_t level0Skipped() const noexcept { return level0SkippedCount_.load(std::memory_order_relaxed); }
+    uint64_t settleDetections() const noexcept { return settleDetectionsCount_.load(std::memory_order_relaxed); }
     float lastTrackerMs() const noexcept { return tracker_.stats().lastTrackerMs; }
 
 private:
@@ -140,6 +142,9 @@ private:
     ImageHashCache hashCache_;
     float lastDecisionMs_ = 0.0f;
     std::atomic<uint64_t> level0SkippedCount_{0};
+    std::atomic<uint64_t> settleDetectionsCount_{0};
+    bool motionSeenSinceLastDetect_ = false;
+    uint32_t staticStreak_ = 0;
     std::array<uint8_t, 64 * 64> overlayLuma64_{};
     std::array<BoundingBox, kMaxOverlayBoxes> overlayOutBoxes_{};
     std::array<TrackedBox, kMaxOverlayBoxes> overlayTrackedBoxes_{};
