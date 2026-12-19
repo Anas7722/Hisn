@@ -2,6 +2,36 @@
 
 All notable changes to **Hisn (حصن)** during the rebuild are documented in this file.
 
+## [Unreleased] — Phase 2 (Rebuild): Zero-Leak Embedded Browser
+
+Tracking Issue: #59
+
+### Added
+- **PR #60 (`docs/phase2-adr0006-browser-engine`):** Added [ADR-0006](./docs/adr/0006-embedded-browser-engine-webview-vs-geckoview.md) choosing **Android `WebView` + `shouldInterceptRequest` + `Blur-by-default` + native `AImageDecoder` in `C++20`** over `GeckoView`, and updated `docs/adr/README.md`.
+- **PR #61 (`feat/phase2-cpp-phash-lru-cache`):** Implemented fixed-capacity, zero-allocation `ImageHashCache` (`64-bit dHash` + `Hamming distance <= 4` + LRU eviction + hit/miss counters) in `engine/include/hisn/image_hash_cache.hpp` and `engine/src/image_hash_cache.cpp`, wired into `HisnEngine` and CI.
+  - Verified on **Samsung Galaxy S24 Ultra (`SM-S928U1` / `arm64-v8a`)**: `26/26 PASS` (exact hits, near-duplicate Hamming hits, miss beyond threshold, LRU eviction, clear).
+- **PR #62 (`feat/phase2-jni-image-gate-and-settings`):** Added `HisnEngine::evaluateRgbaImage(...)`, dynamic `AImageDecoder` loader via `dlopen("libjnigraphics.so")` / `dlsym` inside `hisn_jni.cpp` (zero Kotlin `Bitmap`/`Canvas`, preserves `minSdk = 29`), and thin JNI methods (`evaluateImageBytes`, `updateSettings`, `cacheHits`, `cacheMisses`, `cacheSize`, `clearCache`, `lastDecisionMs`).
+  - Verified on **Samsung Galaxy S24 Ultra (`arm64-v8a`)**: `30/30 PASS`.
+- **PR #63 (`feat/phase2-browser-zero-leak-and-settings-ui`):** Added:
+  - `HisnSettings.kt` (`SharedPreferences` persistence for 6 classes, blur radius `8–48 px`, score threshold `0.20–0.85`, reading mode, excluded domains).
+  - `BrowserShieldPolicy.kt` (domain exclusion, image detection, `Blur-by-default` CSS/JS shield & DOM observer).
+  - `HisnLocalTestPage.kt` (offline self-test page using pure-byte PNG encoding — zero `Bitmap`/`Canvas`).
+  - `HisnBrowserScreen.kt` (Android `WebView` with `shouldInterceptRequest`, `HisnShieldBridge`, URL bar, live diagnostics strip).
+  - `SettingsScreen.kt` + 3-tab Arabic RTL `MainActivity.kt` (**المتصفح** | **الإعدادات** | **التشخيص**) with `systemBarsPadding()`.
+  - Fixed ANR caught on real device by making stats getters lock-free (`@Volatile`) and running `evaluateImageBytes()` asynchronously on the single dedicated `bgExecutor` that owns the `LiteRT OpenCL` context.
+
+### Measured On-Device Verification (Samsung Galaxy S24 Ultra — `SM-S928U1` / Android 16 API 36)
+- Pre-init (no model loaded): all 4 test PNGs kept blurred (`Blur-by-default`), `Cache Hits: 0`, `Cache Misses: 4`, `0 / 512` cached.
+- After `GPU (OpenCL / Vulkan)` init (`205.3 ms`): pass 1 unblurred safe images (`آمن: 4 | مطموس: 0`), `كاش: 2/6`.
+- After Reload (`تحديث`): **`كاش: 6/6` (`+4` Cache Hits, `+0` Cache Misses — 100% reload hit rate)**, `2 / 512` cached (near-duplicate Hamming clustering merged smooth gradients), `آخر زمن قرار: 0.00 ms` (sub-0.005 ms rounded), zero ANR/crashes.
+
+### Still Open (Not Yet Verified)
+- Real multi-site daily browsing & `<video>` / `DRM` / `WebGL` edge-case testing.
+- Cold-miss browser decision latency `< 10ms` (blocked on replacing prototype `640×640` YOLO11n with a trained `320×320` multi-task model in Phase 3).
+- Phase 1 full GPU-resident `AHardwareBuffer → Vulkan → LiteRT → Dual Kawase Blur` frame timing `< 12 ms`.
+
+---
+
 ## [Unreleased] — Phase 1 (Rebuild): Speed Core
 
 Tracking Issue: #37
