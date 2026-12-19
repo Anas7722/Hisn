@@ -3,11 +3,19 @@ package com.hisn.app
 /**
  * Thin JNI bridge to the C++20 Hisn engine core.
  * No Bitmap, Canvas, or raw tensor data ever crosses this boundary.
+ *
+ * UI-readable stats are cached as @Volatile fields so the main thread never blocks
+ * on native inference locks.
  */
 class HisnNative(inputSize: Int = 320) : AutoCloseable {
 
     private val lock = Any()
     private var handle: Long = nativeCreate(inputSize)
+
+    @Volatile private var cachedHits: Long = 0L
+    @Volatile private var cachedMisses: Long = 0L
+    @Volatile private var cachedSize: Int = 0
+    @Volatile private var cachedLastDecisionMs: Float = 0f
 
     fun initialize(modelPath: String): Boolean = synchronized(lock) {
         if (handle == 0L) return false
@@ -35,31 +43,32 @@ class HisnNative(inputSize: Int = 320) : AutoCloseable {
 
     /**
      * Evaluates raw encoded image bytes inside C++20 (AImageDecoder + dHash LRU cache + inference).
-     * Returns one of STATUS_* constants.
+     * Returns one of STATUS_* constants. Always invoke on the same background executor that ran initialize().
      */
     fun evaluateImageBytes(encodedBytes: ByteArray): Int = synchronized(lock) {
         if (handle == 0L || encodedBytes.isEmpty()) return STATUS_UNVERIFIED_BLUR
-        nativeEvaluateImageBytes(handle, encodedBytes)
+        val status = nativeEvaluateImageBytes(handle, encodedBytes)
+        cachedHits = nativeCacheHits(handle)
+        cachedMisses = nativeCacheMisses(handle)
+        cachedSize = nativeCacheSize(handle)
+        cachedLastDecisionMs = nativeLastDecisionMs(handle)
+        status
     }
 
-    fun cacheHits(): Long = synchronized(lock) {
-        if (handle == 0L) 0L else nativeCacheHits(handle)
-    }
-
-    fun cacheMisses(): Long = synchronized(lock) {
-        if (handle == 0L) 0L else nativeCacheMisses(handle)
-    }
-
-    fun cacheSize(): Int = synchronized(lock) {
-        if (handle == 0L) 0 else nativeCacheSize(handle)
-    }
+    // Lock-free UI reads (never cause ANR even while GPU inference is running).
+    fun cacheHits(): Long = cachedHits
+    fun cacheMisses(): Long = cachedMisses
+    fun cacheSize(): Int = cachedSize
+    fun lastDecisionMs(): Float = cachedLastDecisionMs
 
     fun clearCache() = synchronized(lock) {
-        if (handle != 0L) nativeClearCache(handle)
-    }
-
-    fun lastDecisionMs(): Float = synchronized(lock) {
-        if (handle == 0L) 0f else nativeLastDecisionMs(handle)
+        if (handle != 0L) {
+            nativeClearCache(handle)
+            cachedHits = 0L
+            cachedMisses = 0L
+            cachedSize = 0
+            cachedLastDecisionMs = 0f
+        }
     }
 
     override fun close() = synchronized(lock) {
