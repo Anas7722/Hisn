@@ -642,6 +642,57 @@ void testComputeBoxMosaicColors() {
            "computeBoxMosaicColors returns 0 when output buffer cannot hold 64 cells");
 }
 
+void testOverlaySettleKeyframe() {
+    hisn::EngineConfig cfg{};
+    cfg.diffThreshold = 10;
+    cfg.minChangedRatio = 0.05f;
+    cfg.detectInterval = 6;
+    hisn::HisnEngine engine(cfg);
+
+    constexpr uint32_t kW = 64;
+    constexpr uint32_t kH = 64;
+    constexpr uint32_t kStride = kW * 4;
+    std::vector<uint8_t> frameA(kH * kStride, 40);
+    std::vector<uint8_t> frameB(kH * kStride, 210);
+    std::array<float, 8 * hisn::HisnEngine::kPackedOverlayBoxFloats> packed{};
+    hisn::FrameTimings t{};
+
+    // Frame 0: dynamic -> detector runs (detectorRuns=1, motionSeenSinceLastDetect_=false).
+    engine.processOverlayRgbaBuffer(frameA, kW, kH, kStride, false, false, packed, t);
+    // Frame 1: dynamic on non-detector cadence -> arms motionSeenSinceLastDetect_.
+    engine.processOverlayRgbaBuffer(frameB, kW, kH, kStride, false, false, packed, t);
+    expect(engine.detectorRuns() == 1 && !t.detectorRan && engine.settleDetections() == 0,
+           "Settle test arms after motion on non-detector cadence frame");
+
+    // Static frames 1 and 2 must still be skipped by Level 0.
+    engine.processOverlayRgbaBuffer(frameB, kW, kH, kStride, false, false, packed, t);
+    engine.processOverlayRgbaBuffer(frameB, kW, kH, kStride, false, false, packed, t);
+    expect(t.skippedByGate && engine.detectorRuns() == 1 && engine.settleDetections() == 0,
+           "Settle does not fire before kSettleStaticFrames static frames");
+
+    // Static frame 3 (== kSettleStaticFrames) fires EXACTLY ONE settle detector evaluation.
+    engine.processOverlayRgbaBuffer(frameB, kW, kH, kStride, false, false, packed, t);
+    expect(!t.skippedByGate && t.detectorRan && engine.detectorRuns() == 2 && engine.settleDetections() == 1,
+           "Settle fires exactly one forced detection after kSettleStaticFrames static frames");
+
+    // Next 10 static frames must all skip with 0 additional detector runs.
+    for (int i = 0; i < 10; ++i) {
+        engine.processOverlayRgbaBuffer(frameB, kW, kH, kStride, false, false, packed, t);
+        expect(t.skippedByGate && !t.detectorRan, "Post-settle static frame skipped by Level 0");
+    }
+    expect(engine.detectorRuns() == 2 && engine.settleDetections() == 1,
+           "Post-settle static screen stays at 0 additional detector runs");
+
+    // Reading mode must suppress settle completely.
+    engine.processOverlayRgbaBuffer(frameA, kW, kH, kStride, false, false, packed, t); // dynamic motion
+    engine.processOverlayRgbaBuffer(frameA, kW, kH, kStride, /*readingMode=*/true, false, packed, t);
+    for (int i = 0; i < 4; ++i) {
+        engine.processOverlayRgbaBuffer(frameA, kW, kH, kStride, /*readingMode=*/true, false, packed, t);
+    }
+    expect(engine.settleDetections() == 1,
+           "Reading mode suppresses settle keyframe completely");
+}
+
 } // namespace
 
 int main() {
@@ -659,6 +710,7 @@ int main() {
     testPreprocessLayoutsClassMapAndFailClosed();
     testProcessOverlayRgbaBuffer();
     testComputeBoxMosaicColors();
+    testOverlaySettleKeyframe();
     std::printf("Result: %s (%d failure(s))\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
     return gFailures == 0 ? 0 : 1;
 }

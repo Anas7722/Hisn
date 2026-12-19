@@ -179,9 +179,13 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
                                             FrameTimings& timings) noexcept {
     if (forceSceneCut) {
         tracker_.reset();
+        motionSeenSinceLastDetect_ = false;
+        staticStreak_ = 0;
     }
 
     if (readingMode || config_.readingMode) {
+        motionSeenSinceLastDetect_ = false;
+        staticStreak_ = 0;
         timings = {};
         timings.skippedByGate = true;
         timings.detectorRan = false;
@@ -193,6 +197,9 @@ std::size_t HisnEngine::processOverlayFrame(std::span<const uint8_t> luma64,
     if (timings.skippedByGate) {
         return 0;
     }
+
+    staticStreak_ = 0;
+    motionSeenSinceLastDetect_ = !timings.detectorRan;
 
     const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
     return packTrackedBoxes(
@@ -208,12 +215,18 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
                                                  bool forceSceneCut,
                                                  std::span<float> outPacked,
                                                  FrameTimings& timings) noexcept {
+    const auto tStart = Clock::now();
+    timings = {};
+
     if (forceSceneCut) {
         tracker_.reset();
+        motionSeenSinceLastDetect_ = false;
+        staticStreak_ = 0;
     }
 
     if (readingMode || config_.readingMode) {
-        timings = {};
+        motionSeenSinceLastDetect_ = false;
+        staticStreak_ = 0;
         timings.skippedByGate = true;
         timings.detectorRan = false;
         level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
@@ -222,7 +235,6 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
 
     if (rgba.empty() || width == 0 || height == 0 ||
         strideBytes < static_cast<uint64_t>(width) * 4u) {
-        timings = {};
         timings.skippedByGate = true;
         timings.detectorRan = false;
         return 0;
@@ -231,13 +243,13 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
     const std::size_t minBytes =
         static_cast<std::size_t>(height - 1u) * strideBytes + static_cast<std::size_t>(width) * 4u;
     if (rgba.size() < minBytes) {
-        timings = {};
         timings.skippedByGate = true;
         timings.detectorRan = false;
         return 0;
     }
 
     // Downsample RGBA8 directly into pre-allocated 64x64 luma buffer for Level 0 gate.
+    const auto t0 = Clock::now();
     for (uint32_t y = 0; y < 64; ++y) {
         const uint32_t sy = static_cast<uint32_t>(
             (static_cast<uint64_t>(y) * height) / 64u);
@@ -252,8 +264,51 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
         }
     }
 
+    const float changedRatio = vulkan_.computeFrameDiffRatio(overlayLuma64_, config_.diffThreshold);
+    const auto t1 = Clock::now();
+    timings.level0DiffMs = elapsedMs(t0, t1);
+
+    const bool isStatic = (changedRatio < config_.minChangedRatio);
+    bool forceSettleDetect = false;
+
+    if (isStatic) {
+        ++staticStreak_;
+        if (motionSeenSinceLastDetect_ && staticStreak_ == kSettleStaticFrames) {
+            // Fire exactly one post-motion settle evaluation so newly landed thumbnails
+            // are detected & mosaicked, then immediately return to 0 NPU static gating.
+            forceSettleDetect = true;
+        } else {
+            timings.skippedByGate = true;
+            timings.detectorRan = false;
+            level0SkippedCount_.fetch_add(1, std::memory_order_relaxed);
+            timings.totalMs = elapsedMs(tStart, t1);
+            return 0;
+        }
+    } else {
+        staticStreak_ = 0;
+    }
+
+    const auto t2 = Clock::now();
+    timings.preprocessMs = elapsedMs(t1, t2);
+
+    if (!forceSettleDetect && !tracker_.shouldRunDetector()) {
+        tracker_.predict(overlayOutBoxes_);
+        const auto t3 = Clock::now();
+        timings.inferenceMs = 0.0f;
+        timings.trackerMs = elapsedMs(t2, t3);
+        timings.postprocessMs = timings.trackerMs;
+        timings.detectorRan = false;
+        timings.totalMs = elapsedMs(tStart, t3);
+        motionSeenSinceLastDetect_ = true;
+
+        const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
+        return packTrackedBoxes(
+            std::span<const TrackedBox>(overlayTrackedBoxes_.data(), trackCount),
+            outPacked);
+    }
+
     std::span<const float> inputSpan{};
-    if (tracker_.shouldRunDetector() && inference_.isLoaded()) {
+    if (inference_.isLoaded()) {
         const uint32_t side = inference_.inputSize() > 0 ? inference_.inputSize()
                             : (config_.inputSize > 0 ? config_.inputSize : 320u);
         const std::size_t needed = static_cast<std::size_t>(side) * side * 3u;
@@ -270,7 +325,45 @@ std::size_t HisnEngine::processOverlayRgbaBuffer(std::span<const uint8_t> rgba,
         }
     }
 
-    return processOverlayFrame(overlayLuma64_, inputSpan, false, false, outPacked, timings);
+    const size_t rawCount = inference_.infer(inputSpan, rawCandidates_);
+    const auto t3 = Clock::now();
+    timings.inferenceMs = elapsedMs(t2, t3);
+
+    size_t enabledCount = 0;
+    for (size_t i = 0; i < rawCount; ++i) {
+        const auto idx = static_cast<size_t>(rawCandidates_[i].classId);
+        if (idx < config_.enabledClasses.size() && config_.enabledClasses[idx]) {
+            filteredCandidates_[enabledCount++] = rawCandidates_[i];
+        }
+    }
+
+    const float nmsScoreFloor = std::min(config_.scoreThreshold, config_.trackerLowScoreThreshold);
+    const size_t maxNmsOut = std::min(evalOutBoxes_.size(), ByteTracker::kMaxDetections);
+    const size_t nmsCount = nms_.apply(
+        std::span<const BoundingBox>(filteredCandidates_.data(), enabledCount),
+        nmsScoreFloor,
+        config_.iouThreshold,
+        std::span<BoundingBox>(evalOutBoxes_.data(), maxNmsOut));
+    const auto tNms = Clock::now();
+
+    tracker_.update(
+        std::span<const BoundingBox>(evalOutBoxes_.data(), nmsCount),
+        overlayOutBoxes_);
+    const auto t4 = Clock::now();
+    timings.trackerMs = elapsedMs(tNms, t4);
+    timings.postprocessMs = elapsedMs(t3, t4);
+    timings.detectorRan = true;
+    timings.totalMs = elapsedMs(tStart, t4);
+
+    motionSeenSinceLastDetect_ = false;
+    if (forceSettleDetect) {
+        settleDetectionsCount_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    const std::size_t trackCount = tracker_.getActiveTracks(overlayTrackedBoxes_);
+    return packTrackedBoxes(
+        std::span<const TrackedBox>(overlayTrackedBoxes_.data(), trackCount),
+        outPacked);
 }
 
 std::size_t HisnEngine::computeBoxMosaicColors(std::span<const uint8_t> rgba,
